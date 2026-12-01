@@ -263,8 +263,12 @@ export const api = {
   },
   ragExportUrl: (docId: string, format: 'xlsx' | 'csv' | 'json') =>
     `${API_BASE}/rag/export/${docId}/${format}`,
-  adjustRagRun: (docId: string, action: 'increase' | 'decrease', delta = 3) =>
-    request<RagPipelineResult>(`/rag/adjust/${docId}?action=${action}&delta=${delta}`, {
+  adjustRagRun: (
+    docId: string,
+    payload: { action?: 'increase' | 'decrease'; delta?: number; command?: string }
+  ) =>
+    request<RagPipelineResult>(`/rag/adjust/${docId}`, {
       method: 'POST',
+      body: JSON.stringify(payload),
     }),
 };

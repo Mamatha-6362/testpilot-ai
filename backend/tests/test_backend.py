@@ -424,6 +424,14 @@ def test_data_cleaner_and_faiss_rag_pipeline_with_exports():
     assert res_rag_dec.status_code == 200
     assert len(res_rag_dec.json()["test_cases"]) == initial_len
 
+    # Natural-language command adjustment on RAG endpoint
+    res_rag_cmd = client.post(
+        f"/api/rag/adjust/{doc_id}",
+        json={"command": "increase by 2"}
+    )
+    assert res_rag_cmd.status_code == 200
+    assert len(res_rag_cmd.json()["test_cases"]) == initial_len + 2
+
     # Test invalid file rejected with clean HTTP 400
     res_bad = client.post(
         "/api/rag/generate",

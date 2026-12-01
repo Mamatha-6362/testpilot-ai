@@ -1138,10 +1138,24 @@ def get_rag_run(doc_id: str):
 
 
 @app.post("/api/rag/adjust/{doc_id}")
-def adjust_rag_run(doc_id: str, action: str = Query("increase"), delta: int = Query(3, ge=1, le=20)):
-    """Increases or decreases generated test cases for a processed document bundle."""
+def adjust_rag_run(
+    doc_id: str,
+    action: Optional[str] = Query(default=None),
+    delta: int = Query(default=3, ge=1, le=20),
+    body: Optional[AdjustTestsRequest] = None,
+):
+    """Increases or decreases generated test cases for a processed document bundle via buttons or natural language."""
     bundle = _load_rag_bundle(doc_id)
-    updated = rag_pipeline.adjust_bundle_count(bundle, action=action, delta=delta)
+    current_count = len(bundle.get("test_cases", []))
+    req_body = body or AdjustTestsRequest(action=action, delta=delta)
+    if action and not req_body.action:
+        req_body.action = action
+    if delta and req_body.delta == 3:
+        req_body.delta = delta
+
+    new_count, resolved_action = _resolve_adjusted_count(current_count, req_body)
+    effective_delta = abs(new_count - current_count) or 1
+    updated = rag_pipeline.adjust_bundle_count(bundle, action=resolved_action, delta=effective_delta)
     _save_rag_bundle(doc_id, updated)
     return updated
 
