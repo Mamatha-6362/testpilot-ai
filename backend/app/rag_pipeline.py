@@ -436,6 +436,77 @@ Return ONLY a valid JSON array where each object has these exact keys:
 
         return self._deduplicate_and_number(all_candidates, target_count)
 
+    def adjust_bundle_count(self, bundle: Dict[str, Any], action: str, delta: int = 3) -> Dict[str, Any]:
+        """Increases or decreases generated test cases in an existing RAG bundle without losing traceability."""
+        current_cases = list(bundle.get("test_cases", []))
+        reqs = bundle.get("requirements", [])
+        if not reqs:
+            return bundle
+
+        delta = max(1, min(int(delta), 20))
+        if action == "decrease":
+            new_count = max(1, len(current_cases) - delta)
+            prio_rank = {"High": 0, "Medium": 1, "Low": 2}
+            keep_indices = sorted(
+                range(len(current_cases)),
+                key=lambda i: (prio_rank.get(current_cases[i].get("priority", "Medium"), 1), i),
+            )[:new_count]
+            keep_set = set(keep_indices)
+            updated_cases = [current_cases[i] for i in range(len(current_cases)) if i in keep_set]
+        else:
+            new_count = min(60, len(current_cases) + delta)
+            updated_cases = list(current_cases)
+            seen_keys = {
+                re.sub(r"[^a-z0-9]+", " ", f"{tc.get('test_type', '')} {tc.get('test_scenario', '')}".lower()).strip()
+                for tc in updated_cases
+            }
+
+            non_ambig = [r for r in reqs if not r.get("is_ambiguous")] or reqs
+            extra_angles = [
+                ("Boundary Value", "Medium", "Verify exact whitespace/padding and upper-limit edge handling", "Leading/trailing spaces or maximum length input"),
+                ("Validation", "Medium", "Verify special character and encoding handling", "Unicode/UTF-8 and punctuation characters"),
+                ("Exception Handling", "High", "Verify graceful recovery on interrupted or duplicate submission", "Rapid duplicate submission / interrupted request"),
+                ("Functional", "Medium", "Verify state persistence and read-after-write consistency", "Standard valid input followed by reload check"),
+                ("Negative", "High", "Verify rejection of missing mandatory fields", "Null / omitted required fields"),
+            ]
+            angle_idx = 0
+            while len(updated_cases) < new_count and angle_idx < 100:
+                req = non_ambig[angle_idx % len(non_ambig)]
+                t_type, prio, desc_prefix, data_hint = extra_angles[angle_idx % len(extra_angles)]
+                round_no = (angle_idx // len(non_ambig)) + 1
+                scen = f"{desc_prefix} for {req['req_id']} (Case #{round_no})"
+                norm = re.sub(r"[^a-z0-9]+", " ", f"{t_type} {scen}".lower()).strip()
+                if norm not in seen_keys:
+                    seen_keys.add(norm)
+                    updated_cases.append({
+                        "requirement_id": f"{req['req_id']} ({req['source_file']}, {req['location']})",
+                        "test_scenario": scen,
+                        "description": f"{desc_prefix} grounded in: {req['clean_text']}",
+                        "preconditions": f"System initialized; {req['req_id']} context active.",
+                        "test_steps": f"1. Prepare test data ({data_hint})\n2. Execute workflow for {req['req_id']}\n3. Assert expected validation/state outcome",
+                        "test_data": data_hint,
+                        "expected_result": f"System handles scenario safely in accordance with {req['req_id']}.",
+                        "test_type": t_type,
+                        "priority": prio,
+                        "needs_clarification": False,
+                        "clarification_note": "",
+                        "source_traceability": req["clean_text"],
+                    })
+                angle_idx += 1
+
+        numbered = self._deduplicate_and_number(updated_cases)
+        cat_counts: Dict[str, int] = {}
+        for tc in numbered:
+            cat_counts[tc["test_type"]] = cat_counts.get(tc["test_type"], 0) + 1
+
+        new_bundle = dict(bundle)
+        new_bundle["test_cases"] = numbered
+        new_summary = dict(bundle.get("summary", {}))
+        new_summary["total_test_cases_generated"] = len(numbered)
+        new_summary["test_cases_by_category"] = cat_counts
+        new_bundle["summary"] = new_summary
+        return new_bundle
+
     def _derive_test_data(self, req_text: str, numbers: List[str]) -> Tuple[str, str, str]:
         lower = req_text.lower()
         if len(numbers) >= 2:

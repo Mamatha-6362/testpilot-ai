@@ -17,11 +17,14 @@ FROM python:3.12-slim AS runner
 
 WORKDIR /app
 
-# Install system utilities and build dependencies
+# Install system utilities and shared libraries required by PyMuPDF, RapidOCR/OpenCV, and FAISS
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     git \
     curl \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install backend dependencies

@@ -6,6 +6,7 @@ import json
 import uuid
 import shutil
 import zipfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Dict, Any
@@ -43,6 +44,9 @@ init_db()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    # Pre-warm embeddings model in background so first upload is instant
+    from backend.app.embeddings_store import embeddings_store
+    threading.Thread(target=embeddings_store._get_st_model, daemon=True).start()
     yield
 
 app = FastAPI(
@@ -1131,6 +1135,15 @@ async def rag_generate_from_document(
 @app.get("/api/rag/runs/{doc_id}")
 def get_rag_run(doc_id: str):
     return _load_rag_bundle(doc_id)
+
+
+@app.post("/api/rag/adjust/{doc_id}")
+def adjust_rag_run(doc_id: str, action: str = Query("increase"), delta: int = Query(3, ge=1, le=20)):
+    """Increases or decreases generated test cases for a processed document bundle."""
+    bundle = _load_rag_bundle(doc_id)
+    updated = rag_pipeline.adjust_bundle_count(bundle, action=action, delta=delta)
+    _save_rag_bundle(doc_id, updated)
+    return updated
 
 
 @app.get("/api/rag/export/{doc_id}/{export_format}")

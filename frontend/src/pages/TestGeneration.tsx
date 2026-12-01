@@ -17,6 +17,8 @@ import {
   Layers,
   Eye,
   X,
+  Plus,
+  Minus,
 } from 'lucide-react';
 
 interface TestGenerationProps {
@@ -46,6 +48,20 @@ export const TestGeneration: React.FC<TestGenerationProps> = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [inspectedCase, setInspectedCase] = useState<RagGeneratedTestCase | null>(null);
   const [showCleaningLogs, setShowCleaningLogs] = useState<boolean>(false);
+  const [isAdjusting, setIsAdjusting] = useState<boolean>(false);
+
+  const handleAdjustCount = async (action: 'increase' | 'decrease') => {
+    if (!result) return;
+    try {
+      setIsAdjusting(true);
+      const updated = await api.adjustRagRun(result.doc_id, action, 3);
+      setResult(updated);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to adjust test case count.');
+    } finally {
+      setIsAdjusting(false);
+    }
+  };
 
   const handleFileChosen = (file: File | undefined | null) => {
     if (!file) return;
@@ -513,7 +529,25 @@ export const TestGeneration: React.FC<TestGenerationProps> = () => {
               <h2 className="text-sm font-bold text-white">
                 Generated Test Cases ({filteredCases.length})
               </h2>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleAdjustCount('decrease')}
+                  disabled={isAdjusting || testCases.length <= 1}
+                  className="btn-danger text-xs py-1.5 px-3 disabled:opacity-40"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                  Decrease
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustCount('increase')}
+                  disabled={isAdjusting || testCases.length >= 60}
+                  className="btn-success text-xs py-1.5 px-3 disabled:opacity-40"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Increase
+                </button>
                 <a
                   href={api.ragExportUrl(result.doc_id, 'xlsx')}
                   download

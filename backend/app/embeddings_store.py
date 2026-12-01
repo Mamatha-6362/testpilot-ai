@@ -29,7 +29,11 @@ class EmbeddingsVectorStore:
             self._st_attempted = True
             try:
                 from sentence_transformers import SentenceTransformer
-                self._st_model = SentenceTransformer(self.model_name)
+                try:
+                    # Prefer locally cached weights to prevent network stalls on every request
+                    self._st_model = SentenceTransformer(self.model_name, local_files_only=True)
+                except Exception:
+                    self._st_model = SentenceTransformer(self.model_name)
                 self.encoder_backend = f"sentence-transformers ({self.model_name})"
             except Exception as exc:
                 print(f"[EmbeddingsVectorStore] SentenceTransformer unavailable ({exc}); using offline deterministic dense projection.")

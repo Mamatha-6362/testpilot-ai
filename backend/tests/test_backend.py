@@ -414,6 +414,16 @@ def test_data_cleaner_and_faiss_rag_pipeline_with_exports():
     assert res_csv.status_code == 200
     assert "Test Case ID" in res_csv.text
 
+    # Test RAG bundle Increase / Decrease adjustment
+    initial_len = len(bundle["test_cases"])
+    res_rag_inc = client.post(f"/api/rag/adjust/{doc_id}?action=increase&delta=3")
+    assert res_rag_inc.status_code == 200
+    assert len(res_rag_inc.json()["test_cases"]) == initial_len + 3
+
+    res_rag_dec = client.post(f"/api/rag/adjust/{doc_id}?action=decrease&delta=3")
+    assert res_rag_dec.status_code == 200
+    assert len(res_rag_dec.json()["test_cases"]) == initial_len
+
     # Test invalid file rejected with clean HTTP 400
     res_bad = client.post(
         "/api/rag/generate",
