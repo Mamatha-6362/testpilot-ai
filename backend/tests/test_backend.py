@@ -180,3 +180,110 @@ def test_full_demo_workflow_end_to_end():
     assert run2["failed_count"] == 0
     assert run2["passed_count"] > 0
     assert run2["status"] == "passed"
+
+
+def test_document_parser_formats():
+    from backend.app.doc_parser import extract_text_from_upload
+    from docx import Document
+
+    # 1. DOCX format
+    doc = Document()
+    doc.add_paragraph("1. User must authenticate with email and password.")
+    doc.add_paragraph("2. Password length must be between 8 and 32 characters.")
+    buf = io.BytesIO()
+    doc.save(buf)
+    txt, fmt = extract_text_from_upload("hospital_reqs.docx", buf.getvalue())
+    assert fmt == "docx"
+    assert "User must authenticate" in txt
+    assert "between 8 and 32" in txt
+
+    # 2. CSV format
+    csv_bytes = b"ID,Requirement\nREQ-1,Allow doctor appointment booking\nREQ-2,Send SMS confirmation\n"
+    txt_csv, fmt_csv = extract_text_from_upload("reqs.csv", csv_bytes)
+    assert fmt_csv == "csv"
+    assert "Allow doctor appointment booking" in txt_csv
+
+    # 3. JSON format
+    json_bytes = b'{"auth": "Users must verify OTP within 5 minutes", "limit": "Max 3 retries"}'
+    txt_json, fmt_json = extract_text_from_upload("spec.json", json_bytes)
+    assert fmt_json == "json"
+    assert "OTP within 5 minutes" in txt_json
+
+    # 4. HTML / RTF / DOC fallback
+    rtf_bytes = br"{\rtf1\ansi System shall export invoice as PDF.\par}"
+    txt_rtf, fmt_rtf = extract_text_from_upload("legacy.doc", rtf_bytes)
+    assert fmt_rtf == "doc"
+    assert "export invoice as PDF" in txt_rtf
+
+
+def test_upload_any_format_and_increase_decrease_testcases():
+    from docx import Document
+
+    # Create a fresh custom project
+    res_proj = client.post("/api/projects", json={"name": "Banking Portal", "language": "Python"})
+    assert res_proj.status_code == 200
+    proj_id = res_proj.json()["id"]
+
+    try:
+        # Build a DOCX requirements file
+        doc = Document()
+        doc.add_paragraph("1. User can transfer funds between accounts up to 10000 per day.")
+        doc.add_paragraph("2. Transfer must fail with InsufficientFundsError if balance is lower than amount.")
+        doc.add_paragraph("3. OTP verification is required for transfers above 1000.")
+        buf = io.BytesIO()
+        doc.save(buf)
+
+        # Upload DOCX and auto-generate 5 test cases
+        res_up = client.post(
+            f"/api/projects/{proj_id}/upload-requirements",
+            files={"file": ("banking_reqs.docx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+            data={"target_count": "5", "auto_generate": "true", "replace_existing": "true"}
+        )
+        assert res_up.status_code == 200
+        up_data = res_up.json()
+        assert up_data["format"] == "docx"
+        assert len(up_data["test_cases"]) == 5
+        assert any("transfer" in tc["title"].lower() or "otp" in tc["title"].lower() or "balance" in tc["title"].lower() for tc in up_data["test_cases"])
+
+        # Ask to INCREASE test cases using natural language
+        res_inc = client.post(
+            f"/api/projects/{proj_id}/adjust-tests",
+            json={"command": "increase the testcases"}
+        )
+        assert res_inc.status_code == 200
+        inc_data = res_inc.json()
+        assert inc_data["previous_count"] == 5
+        assert inc_data["new_count"] == 8
+        assert inc_data["action_taken"] == "increase"
+        assert len(inc_data["test_cases"]) == 8
+
+        # Ask to INCREASE by explicit number
+        res_inc2 = client.post(
+            f"/api/projects/{proj_id}/adjust-tests",
+            json={"command": "add 2 more test cases"}
+        )
+        assert res_inc2.status_code == 200
+        assert res_inc2.json()["new_count"] == 10
+
+        # Ask to DECREASE test cases using natural language
+        res_dec = client.post(
+            f"/api/projects/{proj_id}/adjust-tests",
+            json={"command": "decrease the testcases"}
+        )
+        assert res_dec.status_code == 200
+        dec_data = res_dec.json()
+        assert dec_data["previous_count"] == 10
+        assert dec_data["new_count"] == 7
+        assert dec_data["action_taken"] == "decrease"
+        assert len(dec_data["test_cases"]) == 7
+
+        # Ask to DECREASE to explicit number
+        res_dec2 = client.post(
+            f"/api/projects/{proj_id}/adjust-tests",
+            json={"command": "reduce to 3 testcases"}
+        )
+        assert res_dec2.status_code == 200
+        assert res_dec2.json()["new_count"] == 3
+    finally:
+        client.delete(f"/api/projects/{proj_id}")
+

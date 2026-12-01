@@ -13,7 +13,7 @@ import { Evaluation } from './pages/Evaluation';
 import { Settings } from './pages/Settings';
 
 export const App: React.FC = () => {
-  const [currentTab, setCurrentTab] = useState<TabType>('dashboard');
+  const [currentTab, setCurrentTab] = useState<TabType>('generate');
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [tests, setTests] = useState<TestCase[]>([]);

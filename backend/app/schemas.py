@@ -136,7 +136,15 @@ class PatchResponse(BaseModel):
 
 class GenerateTestsRequest(BaseModel):
     types: List[str] = ["positive", "boundary", "negative", "exception", "regression"]
+    target_count: int = Field(default=6, ge=1, le=50)
     custom_instruction: Optional[str] = ""
+
+class AdjustTestsRequest(BaseModel):
+    command: Optional[str] = ""
+    action: Optional[str] = None # "increase", "decrease", "set"
+    delta: int = Field(default=3, ge=1, le=25)
+    target_count: Optional[int] = Field(default=None, ge=1, le=50)
+    types: List[str] = ["positive", "boundary", "negative", "exception", "regression"]
 
 class GeneratePatchRequest(BaseModel):
     failed_test_name: Optional[str] = None

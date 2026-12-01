@@ -82,6 +82,56 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ content, source_type: sourceType }),
     }),
+  clearRequirements: (projectId: string) =>
+    request<{ status: string; project_id: string }>(`/projects/${projectId}/requirements`, {
+      method: 'DELETE',
+    }),
+  uploadRequirements: async (
+    projectId: string,
+    opts: {
+      file?: File | null;
+      requirementsText?: string;
+      replaceExisting?: boolean;
+      autoGenerate?: boolean;
+      targetCount?: number;
+      types?: string[];
+    }
+  ) => {
+    const formData = new FormData();
+    if (opts.file) {
+      formData.append('file', opts.file);
+    }
+    formData.append('requirements_text', opts.requirementsText || '');
+    formData.append('replace_existing', String(opts.replaceExisting ?? true));
+    formData.append('auto_generate', String(opts.autoGenerate ?? true));
+    formData.append('target_count', String(opts.targetCount ?? 6));
+    formData.append('types', (opts.types || ['positive', 'boundary', 'negative', 'exception', 'regression']).join(','));
+
+    const res = await fetch(`${API_BASE}/projects/${projectId}/upload-requirements`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const err = await res.json();
+        detail = err.detail || detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail || 'Requirement upload failed');
+    }
+    return res.json() as Promise<{
+      status: string;
+      filename: string;
+      format: string;
+      char_count: number;
+      line_count: number;
+      extracted_text: string;
+      requirement: Requirement;
+      test_cases: TestCase[];
+    }>;
+  },
 
   // Screenshots
   uploadScreenshot: async (projectId: string, file: File, description = '') => {
@@ -107,10 +157,35 @@ export const api = {
   },
 
   // Test Cases
-  generateTests: (projectId: string, types: string[] = ['positive', 'boundary', 'negative', 'exception', 'regression']) =>
+  generateTests: (
+    projectId: string,
+    types: string[] = ['positive', 'boundary', 'negative', 'exception', 'regression'],
+    targetCount = 6,
+    customInstruction = ''
+  ) =>
     request<TestCase[]>(`/projects/${projectId}/generate-tests`, {
       method: 'POST',
-      body: JSON.stringify({ types }),
+      body: JSON.stringify({ types, target_count: targetCount, custom_instruction: customInstruction }),
+    }),
+  adjustTests: (
+    projectId: string,
+    payload: {
+      command?: string;
+      action?: 'increase' | 'decrease' | 'set';
+      delta?: number;
+      target_count?: number;
+      types?: string[];
+    }
+  ) =>
+    request<{
+      previous_count: number;
+      new_count: number;
+      action_taken: string;
+      message: string;
+      test_cases: TestCase[];
+    }>(`/projects/${projectId}/adjust-tests`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   getTests: (projectId: string) => request<TestCase[]>(`/projects/${projectId}/tests`),
   updateTest: (projectId: string, testId: string, data: Partial<TestCase>) =>

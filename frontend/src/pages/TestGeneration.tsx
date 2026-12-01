@@ -1,17 +1,23 @@
-import React, { useState } from 'react';
-import { Project, TestCase } from '../types';
+import React, { useState, useEffect } from 'react';
+import { Project, TestCase, Requirement } from '../types';
 import { api } from '../services/api';
 import {
-  FileCode2,
   Sparkles,
   Download,
   Filter,
-  CheckCircle,
   Copy,
   ChevronDown,
   ChevronUp,
   Link as LinkIcon,
   Search,
+  Upload,
+  FileText,
+  Plus,
+  Minus,
+  Send,
+  Trash2,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 
 interface TestGenerationProps {
@@ -33,11 +39,51 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     'regression',
   ]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isUploadingReq, setIsUploadingReq] = useState(false);
+  const [isAdjusting, setIsAdjusting] = useState(false);
   const [expandedTestId, setExpandedTestId] = useState<string | null>(null);
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Requirements upload & extracted preview
+  const [reqText, setReqText] = useState('');
+  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
+  const [uploadedFormat, setUploadedFormat] = useState<string | null>(null);
+  const [savedReqs, setSavedReqs] = useState<Requirement[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const [targetCount, setTargetCount] = useState<number>(6);
+
+  // Ask to increase / decrease command input
+  const [adjustCommand, setAdjustCommand] = useState('');
+  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (activeProject) {
+      loadRequirements(activeProject.id);
+    }
+  }, [activeProject]);
+
+  useEffect(() => {
+    if (tests.length > 0) {
+      setTargetCount(tests.length);
+    }
+  }, [tests.length]);
+
+  const loadRequirements = async (projectId: string) => {
+    try {
+      const reqs = await api.getRequirements(projectId);
+      setSavedReqs(reqs || []);
+    } catch (err) {
+      console.error('Failed to load requirements', err);
+    }
+  };
+
+  const showBanner = (type: 'success' | 'error', text: string) => {
+    setStatusBanner({ type, text });
+    setTimeout(() => setStatusBanner(null), 6000);
+  };
 
   const toggleType = (t: string) => {
     setSelectedTypes((prev) =>
@@ -45,19 +91,130 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     );
   };
 
+  const processRequirementUpload = async (file?: File | null, pastedText?: string) => {
+    if (!activeProject) {
+      showBanner('error', 'Please select or create a project first.');
+      return;
+    }
+    if (!file && !(pastedText && pastedText.trim())) {
+      showBanner('error', 'Please choose a requirements file (PDF, DOC, DOCX, TXT, etc.) or paste requirements.');
+      return;
+    }
+
+    try {
+      setIsUploadingReq(true);
+      const res = await api.uploadRequirements(activeProject.id, {
+        file: file || null,
+        requirementsText: pastedText || '',
+        replaceExisting: true,
+        autoGenerate: true,
+        targetCount,
+        types: selectedTypes,
+      });
+
+      setUploadedFileName(res.filename);
+      setUploadedFormat(res.format);
+      setReqText(res.extracted_text);
+      await loadRequirements(activeProject.id);
+      await onRefreshTests();
+      showBanner(
+        'success',
+        `Loaded "${res.filename}" (${res.format.toUpperCase()}, ${res.line_count} lines) and generated ${res.test_cases.length} test cases!`
+      );
+    } catch (err: any) {
+      showBanner('error', `Upload failed: ${err.message}`);
+    } finally {
+      setIsUploadingReq(false);
+    }
+  };
+
+  const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      processRequirementUpload(file, reqText);
+    }
+    e.target.value = '';
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      processRequirementUpload(file, reqText);
+    }
+  };
+
   const handleGenerate = async () => {
     if (!activeProject) {
-      alert('Please select or load a project first');
+      showBanner('error', 'Please select or load a project first.');
       return;
     }
     try {
       setIsGenerating(true);
-      await api.generateTests(activeProject.id, selectedTypes);
-      onRefreshTests();
+      if (reqText.trim() && savedReqs.length === 0) {
+        await processRequirementUpload(null, reqText);
+        return;
+      }
+      const generated = await api.generateTests(activeProject.id, selectedTypes, targetCount);
+      await onRefreshTests();
+      showBanner('success', `Generated ${generated.length} test cases.`);
     } catch (err: any) {
-      alert(`Generation failed: ${err.message}`);
+      showBanner('error', `Generation failed: ${err.message}`);
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const handleQuickAdjust = async (action: 'increase' | 'decrease', delta: number) => {
+    if (!activeProject) return;
+    try {
+      setIsAdjusting(true);
+      const res = await api.adjustTests(activeProject.id, {
+        action,
+        delta,
+        types: selectedTypes,
+      });
+      setTargetCount(res.new_count);
+      await onRefreshTests();
+      showBanner('success', res.message);
+    } catch (err: any) {
+      showBanner('error', `Adjustment failed: ${err.message}`);
+    } finally {
+      setIsAdjusting(false);
+    }
+  };
+
+  const handleCommandAdjust = async (e?: React.FormEvent, presetCommand?: string) => {
+    if (e) e.preventDefault();
+    if (!activeProject) return;
+    const cmd = (presetCommand ?? adjustCommand).trim();
+    if (!cmd) return;
+
+    try {
+      setIsAdjusting(true);
+      const res = await api.adjustTests(activeProject.id, {
+        command: cmd,
+        types: selectedTypes,
+      });
+      setTargetCount(res.new_count);
+      if (!presetCommand) setAdjustCommand('');
+      await onRefreshTests();
+      showBanner('success', res.message);
+    } catch (err: any) {
+      showBanner('error', `Adjustment failed: ${err.message}`);
+    } finally {
+      setIsAdjusting(false);
+    }
+  };
+
+  const handleDeleteSingleTest = async (testId: string) => {
+    if (!activeProject) return;
+    try {
+      await api.deleteTest(activeProject.id, testId);
+      await onRefreshTests();
+    } catch (err: any) {
+      showBanner('error', `Failed to remove test case: ${err.message}`);
     }
   };
 
@@ -83,20 +240,37 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top Banner & Generation Controller */}
-      <div className="glass-panel p-6 space-y-4">
+      {/* Status Banner */}
+      {statusBanner && (
+        <div
+          className={`p-3.5 rounded-xl border text-xs font-mono flex items-center gap-2 ${
+            statusBanner.type === 'success'
+              ? 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300'
+              : 'bg-rose-950/60 border-rose-700/60 text-rose-300'
+          }`}
+        >
+          {statusBanner.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          ) : (
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+          )}
+          <span>{statusBanner.text}</span>
+        </div>
+      )}
+
+      {/* 1. Any-Format Requirements Upload & Generator Panel */}
+      <div className="glass-panel p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-cyan-400" />
-              RAG-Grounded Test Case Generation
+              Requirements Upload &amp; Test Case Generator
             </h1>
-            <p className="text-xs text-slate-400">
-              Synthesize structured, traceable test cases grounded in indexed project AST & requirements.
+            <p className="text-xs text-slate-400 mt-0.5">
+              Upload project requirements in <strong className="text-slate-200">any format</strong> (PDF, DOC, DOCX, TXT, MD, CSV, JSON, RTF, HTML, XML) or paste text below to generate test cases immediately.
             </p>
           </div>
 
-          {/* Export Actions */}
           {activeProject && tests.length > 0 && (
             <div className="flex items-center gap-2">
               <a
@@ -124,22 +298,119 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
           )}
         </div>
 
+        {/* Drag & Drop File Upload + Text Input Grid */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          {/* File Dropzone */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            className={`lg:col-span-5 rounded-xl border-2 border-dashed p-5 flex flex-col items-center justify-center text-center transition-all ${
+              isDragging
+                ? 'border-cyan-400 bg-cyan-950/30'
+                : 'border-slate-700/80 bg-slate-950/60 hover:border-cyan-500/50'
+            }`}
+          >
+            <Upload className="w-8 h-8 text-cyan-400 mb-2" />
+            <div className="text-sm font-semibold text-white">
+              {isUploadingReq ? 'Parsing Requirements & Generating...' : 'Drop Requirements File Here'}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1 mb-3">
+              Supports PDF, DOC, DOCX, TXT, MD, CSV, JSON, RTF, HTML, XML &amp; more
+            </p>
+            <label className="btn-primary text-xs py-2 px-4 cursor-pointer">
+              <FileText className="w-3.5 h-3.5" />
+              {isUploadingReq ? 'Uploading...' : 'Choose Any Requirement File'}
+              <input
+                type="file"
+                onChange={handleFileInput}
+                disabled={isUploadingReq || !activeProject}
+                className="hidden"
+              />
+            </label>
+            {uploadedFileName && (
+              <div className="mt-3 px-2.5 py-1 rounded bg-cyan-950/70 border border-cyan-800/60 text-[11px] font-mono text-cyan-300">
+                Active File: {uploadedFileName} ({uploadedFormat?.toUpperCase()})
+              </div>
+            )}
+          </div>
+
+          {/* Paste / Extracted Requirements Preview */}
+          <div className="lg:col-span-7 flex flex-col gap-2">
+            <div className="flex items-center justify-between text-xs text-slate-400 font-mono">
+              <span>Requirements Text (or extracted preview from uploaded file):</span>
+              {savedReqs.length > 0 && !reqText && (
+                <button
+                  type="button"
+                  onClick={() => setReqText(savedReqs.map((r) => r.content).join('\n\n'))}
+                  className="text-cyan-400 hover:text-cyan-300 underline"
+                >
+                  Load saved requirements ({savedReqs.length})
+                </button>
+              )}
+            </div>
+            <textarea
+              value={reqText}
+              onChange={(e) => setReqText(e.target.value)}
+              placeholder="Paste project requirements here OR upload any .pdf / .doc / .docx / .txt / .csv / .json file on the left..."
+              className="w-full h-36 p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none font-mono leading-relaxed"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-mono text-slate-300">
+                <span>Initial Count:</span>
+                <button
+                  type="button"
+                  onClick={() => setTargetCount((c) => Math.max(1, c - 1))}
+                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 hover:border-cyan-500"
+                >
+                  -
+                </button>
+                <span className="w-8 text-center font-bold text-cyan-400">{targetCount}</span>
+                <button
+                  type="button"
+                  onClick={() => setTargetCount((c) => Math.min(50, c + 1))}
+                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 hover:border-cyan-500"
+                >
+                  +
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  reqText.trim()
+                    ? processRequirementUpload(null, reqText)
+                    : handleGenerate()
+                }
+                disabled={isGenerating || isUploadingReq || !activeProject}
+                className="btn-primary text-xs py-2 px-5"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${isGenerating || isUploadingReq ? 'animate-spin' : ''}`} />
+                {isGenerating || isUploadingReq ? 'Generating Test Cases...' : 'Generate Test Cases'}
+              </button>
+            </div>
+          </div>
+        </div>
+
         {/* Test Type Selectors */}
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
-          <span className="text-xs text-slate-400 mr-2 font-mono">Include Categories:</span>
+        <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-800">
+          <span className="text-xs text-slate-400 mr-2 font-mono">Categories:</span>
           {[
-            { id: 'positive', label: 'Positive / Happy Path' },
-            { id: 'boundary', label: 'Boundary / Limits' },
-            { id: 'negative', label: 'Negative / Invalid' },
-            { id: 'exception', label: 'Exception Handling' },
-            { id: 'regression', label: 'Regression Invariants' },
+            { id: 'positive', label: 'Positive' },
+            { id: 'boundary', label: 'Boundary' },
+            { id: 'negative', label: 'Negative' },
+            { id: 'exception', label: 'Exception' },
+            { id: 'regression', label: 'Regression' },
           ].map((cat) => {
             const isChecked = selectedTypes.includes(cat.id);
             return (
               <button
                 key={cat.id}
                 onClick={() => toggleType(cat.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1 rounded-lg text-xs font-mono transition-all flex items-center gap-1.5 ${
                   isChecked
                     ? 'bg-cyan-950/80 text-cyan-300 border border-cyan-700/60'
                     : 'bg-slate-900/60 text-slate-400 border border-slate-800 hover:text-slate-200'
@@ -154,16 +425,96 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
               </button>
             );
           })}
-
-          <button
-            onClick={handleGenerate}
-            disabled={isGenerating || !activeProject}
-            className="btn-primary text-xs py-2 px-5 ml-auto"
-          >
-            <Sparkles className={`w-3.5 h-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
-            {isGenerating ? 'Synthesizing Tests...' : 'Generate Test Cases'}
-          </button>
         </div>
+      </div>
+
+      {/* 2. Output Control Bar: Increase / Decrease Test Cases */}
+      <div className="glass-panel p-4 space-y-3 border border-cyan-900/50">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="text-sm font-bold text-white">Output Test Cases</span>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-700/60">
+              {tests.length} Total
+            </span>
+          </div>
+
+          {/* Direct +/- Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleQuickAdjust('decrease', 3)}
+              disabled={isAdjusting || tests.length <= 1 || !activeProject}
+              className="btn-danger text-xs py-1.5 px-3 disabled:opacity-40"
+              title="Decrease test cases by 3"
+            >
+              <Minus className="w-3.5 h-3.5" />
+              Decrease (-3)
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickAdjust('decrease', 1)}
+              disabled={isAdjusting || tests.length <= 1 || !activeProject}
+              className="btn-secondary text-xs py-1.5 px-2.5 disabled:opacity-40"
+              title="Decrease test cases by 1"
+            >
+              -1
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickAdjust('increase', 1)}
+              disabled={isAdjusting || tests.length >= 50 || !activeProject}
+              className="btn-secondary text-xs py-1.5 px-2.5 disabled:opacity-40"
+              title="Increase test cases by 1"
+            >
+              +1
+            </button>
+            <button
+              type="button"
+              onClick={() => handleQuickAdjust('increase', 3)}
+              disabled={isAdjusting || tests.length >= 50 || !activeProject}
+              className="btn-success text-xs py-1.5 px-3 disabled:opacity-40"
+              title="Increase test cases by 3"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Increase (+3)
+            </button>
+          </div>
+        </div>
+
+        {/* Natural-Language Ask Input */}
+        <form onSubmit={(e) => handleCommandAdjust(e)} className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={adjustCommand}
+            onChange={(e) => setAdjustCommand(e.target.value)}
+            placeholder="Ask to adjust output (e.g. 'increase the testcases', 'increase by 5', 'decrease the testcases', 'reduce to 4')..."
+            className="flex-1 min-w-[240px] p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none font-mono"
+          />
+          <button
+            type="submit"
+            disabled={isAdjusting || !adjustCommand.trim() || !activeProject}
+            className="btn-primary text-xs py-2 px-4 disabled:opacity-40"
+          >
+            <Send className="w-3.5 h-3.5" />
+            {isAdjusting ? 'Updating...' : 'Apply'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCommandAdjust(undefined, 'increase the testcases')}
+            disabled={isAdjusting || !activeProject}
+            className="btn-secondary text-xs py-2 px-3"
+          >
+            &ldquo;Increase&rdquo;
+          </button>
+          <button
+            type="button"
+            onClick={() => handleCommandAdjust(undefined, 'decrease the testcases')}
+            disabled={isAdjusting || tests.length <= 1 || !activeProject}
+            className="btn-secondary text-xs py-2 px-3"
+          >
+            &ldquo;Decrease&rdquo;
+          </button>
+        </form>
       </div>
 
       {/* Filter and Search Bar */}
@@ -217,10 +568,10 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         </div>
       </div>
 
-      {/* Test Cases Cards List */}
+      {/* 3. Test Cases Output List */}
       {tests.length === 0 ? (
         <div className="p-12 text-center text-slate-500 font-mono text-xs glass-panel">
-          No test cases generated yet. Click "Generate Test Cases" above to run RAG synthesis.
+          Upload any requirements file (.pdf, .doc, .docx, .txt, etc.) or click "Generate Test Cases" above to view test cases here.
         </div>
       ) : (
         <div className="space-y-4">
@@ -234,7 +585,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                 {/* Header */}
                 <div className="flex items-start justify-between gap-4">
                   <div className="space-y-1">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-cyan-950/80 text-cyan-400 border border-cyan-800/60">
                         {test.test_uid}
                       </span>
@@ -263,20 +614,29 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                     <p className="text-xs text-slate-400">{test.objective}</p>
                   </div>
 
-                  <button
-                    onClick={() => setExpandedTestId(isExpanded ? null : test.id)}
-                    className="btn-secondary text-xs py-1 px-2.5 flex items-center gap-1"
-                  >
-                    {isExpanded ? (
-                      <>
-                        Less <ChevronUp className="w-3.5 h-3.5" />
-                      </>
-                    ) : (
-                      <>
-                        Details <ChevronDown className="w-3.5 h-3.5" />
-                      </>
-                    )}
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleDeleteSingleTest(test.id)}
+                      className="text-slate-500 hover:text-rose-400 p-1.5 rounded hover:bg-rose-950/30 transition-colors"
+                      title="Delete test case"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setExpandedTestId(isExpanded ? null : test.id)}
+                      className="btn-secondary text-xs py-1 px-2.5 flex items-center gap-1"
+                    >
+                      {isExpanded ? (
+                        <>
+                          Less <ChevronUp className="w-3.5 h-3.5" />
+                        </>
+                      ) : (
+                        <>
+                          Details <ChevronDown className="w-3.5 h-3.5" />
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Expected Result & Steps */}
@@ -286,15 +646,14 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                     <span className="text-slate-200 font-mono">{test.expected_result}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 font-mono block mb-1">Preconditions:</span>
-                    <span className="text-slate-300">{test.preconditions || 'None required'}</span>
+                    <span className="text-slate-500 font-mono block mb-1">Test Steps:</span>
+                    <span className="text-slate-300 whitespace-pre-line">{test.steps || test.preconditions || 'Standard execution'}</span>
                   </div>
                 </div>
 
                 {/* Expanded Details: Test Code & Evidence */}
                 {isExpanded && (
                   <div className="space-y-4 pt-3 border-t border-slate-800">
-                    {/* Pytest Code Preview */}
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs font-mono text-slate-400">
                         <span>Pytest Executable Definition:</span>
@@ -311,7 +670,6 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                       </div>
                     </div>
 
-                    {/* Traceable Retrieved Context Evidence */}
                     {test.evidence_snippets && test.evidence_snippets.length > 0 && (
                       <div className="space-y-2">
                         <div className="text-xs font-mono text-slate-400 flex items-center gap-1.5">

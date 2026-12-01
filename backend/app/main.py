@@ -1,5 +1,6 @@
 import os
 import io
+import re
 import csv
 import json
 import uuid
@@ -7,7 +8,7 @@ import shutil
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Query
@@ -24,9 +25,10 @@ from backend.app.schemas import (
     RagChunkResponse, RagIndexStatus,
     TestCaseCreate, TestCaseUpdate, TestCaseResponse,
     TestRunResponse, TestResultResponse,
-    PatchResponse, GenerateTestsRequest, GeneratePatchRequest,
+    PatchResponse, GenerateTestsRequest, AdjustTestsRequest, GeneratePatchRequest,
     SettingsUpdate, EvaluationMetricItem
 )
+from backend.app.doc_parser import extract_text_from_upload
 from backend.app.rag_engine import rag_engine
 from backend.app.test_runner import test_runner
 from backend.app.llm_service import llm_service
@@ -299,6 +301,113 @@ def list_requirements(project_id: str):
         rows = conn.execute("SELECT * FROM requirements WHERE project_id = ? ORDER BY created_at DESC", (project_id,)).fetchall()
         return [dict(r) for r in rows]
 
+@app.delete("/api/projects/{project_id}/requirements")
+def clear_requirements(project_id: str):
+    with get_db() as conn:
+        conn.execute("DELETE FROM requirements WHERE project_id = ?", (project_id,))
+    return {"status": "cleared", "project_id": project_id}
+
+@app.post("/api/projects/{project_id}/upload-requirements")
+async def upload_requirements_document(
+    project_id: str,
+    file: Optional[UploadFile] = File(None),
+    requirements_text: str = Form(default=""),
+    replace_existing: bool = Form(default=True),
+    auto_generate: bool = Form(default=True),
+    target_count: int = Form(default=6),
+    types: str = Form(default="positive,boundary,negative,exception,regression"),
+):
+    """
+    Accepts requirements in ANY format (.pdf, .doc, .docx, .txt, .md, .csv, .json, .rtf, .html, .xml, etc.)
+    or raw text, extracts text, indexes with RAG, and optionally generates test cases immediately.
+    """
+    with get_db() as conn:
+        proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    p_root = Path(proj["root_path"])
+    extracted_text = ""
+    detected_format = "text"
+    saved_filename = "pasted_requirements.txt"
+
+    if file is not None and file.filename:
+        raw_bytes = await file.read()
+        if len(raw_bytes) > settings.max_upload_size_bytes:
+            raise HTTPException(status_code=400, detail="Requirement file exceeds 25MB limit")
+
+        clean_name = Path(file.filename).name
+        saved_filename = clean_name
+        extracted_text, detected_format = extract_text_from_upload(clean_name, raw_bytes)
+
+        # Save original uploaded requirement file inside project-scoped requirements_docs/
+        docs_dir = p_root / "requirements_docs"
+        docs_dir.mkdir(parents=True, exist_ok=True)
+        (docs_dir / clean_name).write_bytes(raw_bytes)
+
+    if requirements_text and requirements_text.strip():
+        if extracted_text:
+            extracted_text = f"{extracted_text}\n\n{requirements_text.strip()}"
+        else:
+            extracted_text = requirements_text.strip()
+
+    if not extracted_text or not extracted_text.strip():
+        raise HTTPException(
+            status_code=400,
+            detail="Could not extract readable requirement text from the uploaded file. Please upload a document containing text or paste requirements directly."
+        )
+
+    req_id = str(uuid.uuid4())[:8]
+    now = get_utc_now_str()
+    source_label = f"{detected_format}:{saved_filename}"
+
+    with get_db() as conn:
+        if replace_existing:
+            conn.execute("DELETE FROM requirements WHERE project_id = ?", (project_id,))
+        conn.execute(
+            "INSERT INTO requirements (id, project_id, content, source_type, created_at) VALUES (?, ?, ?, ?, ?)",
+            (req_id, project_id, extracted_text, source_label, now)
+        )
+        req_row = dict(conn.execute("SELECT * FROM requirements WHERE id = ?", (req_id,)).fetchone())
+        all_reqs = conn.execute("SELECT content FROM requirements WHERE project_id = ?", (project_id,)).fetchall()
+        combined_reqs_text = "\n".join(r["content"] for r in all_reqs)
+
+    # Re-index RAG automatically with the new requirement text
+    valid_chunks, _ = rag_engine.clean_and_index(project_id, p_root, combined_reqs_text)
+    with get_db() as conn:
+        conn.execute("DELETE FROM rag_chunks WHERE project_id = ?", (project_id,))
+        for c in valid_chunks:
+            conn.execute(
+                """INSERT INTO rag_chunks (id, project_id, file_path, start_line, end_line, content, chunk_hash, is_filtered, filter_reason, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?)""",
+                (str(uuid.uuid4())[:8], project_id, c.file_path, c.start_line, c.end_line, c.content, c.chunk_hash, now)
+            )
+        conn.execute("UPDATE projects SET indexed_at = ?, updated_at = ? WHERE id = ?", (now, now, project_id))
+
+    generated_cases = []
+    if auto_generate:
+        requested_types = [t.strip() for t in types.split(",") if t.strip()] or ["positive", "boundary", "negative", "exception", "regression"]
+        retrieved_chunks = rag_engine.retrieve(project_id, combined_reqs_text, top_k=8)
+        generated = llm_service.generate_test_cases(
+            proj["name"],
+            combined_reqs_text,
+            retrieved_chunks,
+            requested_types,
+            target_count=target_count,
+        )
+        generated_cases = _persist_generated_tests(project_id, p_root, generated)
+
+    return {
+        "status": "success",
+        "filename": saved_filename,
+        "format": detected_format,
+        "char_count": len(extracted_text),
+        "line_count": len(extracted_text.splitlines()),
+        "extracted_text": extracted_text,
+        "requirement": req_row,
+        "test_cases": generated_cases,
+    }
+
 @app.post("/api/projects/{project_id}/screenshot", response_model=ScreenshotResponse)
 async def upload_screenshot(
     project_id: str,
@@ -391,6 +500,119 @@ def get_project_chunks(project_id: str, query: Optional[str] = None):
 
 # --- Test Case Generation ---
 
+def _persist_generated_tests(project_id: str, p_root: Path, generated: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    now = get_utc_now_str()
+    saved_cases = []
+
+    tests_dir = p_root / "tests"
+    tests_dir.mkdir(parents=True, exist_ok=True)
+    generated_test_file = tests_dir / "test_generated.py"
+
+    test_file_lines = [
+        "# Auto-generated pytest suite by TestPilot AI",
+        "import pytest\n"
+    ]
+
+    with get_db() as conn:
+        conn.execute("DELETE FROM test_cases WHERE project_id = ?", (project_id,))
+        for idx, case in enumerate(generated, start=1):
+            case_id = str(uuid.uuid4())[:8]
+            test_uid = f"TC_{idx:03d}"
+            evidence_json = json.dumps(case.get("evidence_snippets", []))
+
+            conn.execute(
+                """INSERT INTO test_cases (
+                    id, project_id, test_uid, title, objective, type, priority,
+                    preconditions, steps, expected_result, test_code, rationale,
+                    confidence, evidence_snippets, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    case_id, project_id, test_uid, case["title"], case["objective"],
+                    case["type"], case["priority"], case.get("preconditions", ""),
+                    case.get("steps", ""), case["expected_result"], case["test_code"],
+                    case.get("rationale", ""), case.get("confidence", 0.95),
+                    evidence_json, "active", now
+                )
+            )
+
+            test_file_lines.append(case["test_code"])
+            test_file_lines.append("\n")
+
+            saved_cases.append({
+                "id": case_id,
+                "project_id": project_id,
+                "test_uid": test_uid,
+                "title": case["title"],
+                "objective": case["objective"],
+                "type": case["type"],
+                "priority": case["priority"],
+                "preconditions": case.get("preconditions", ""),
+                "steps": case.get("steps", ""),
+                "expected_result": case["expected_result"],
+                "test_code": case["test_code"],
+                "rationale": case.get("rationale", ""),
+                "confidence": case.get("confidence", 0.95),
+                "evidence_snippets": case.get("evidence_snippets", []),
+                "status": "active",
+                "created_at": now
+            })
+
+    generated_test_file.write_text("\n".join(test_file_lines), encoding="utf-8")
+    return saved_cases
+
+
+def _resolve_adjusted_count(current_count: int, body: AdjustTestsRequest) -> tuple[int, str]:
+    """Determines new target test count and action label from button action or natural language command."""
+    if body.target_count is not None:
+        new_count = max(1, min(body.target_count, 50))
+        action = "increase" if new_count > current_count else ("decrease" if new_count < current_count else "set")
+        return new_count, action
+
+    if body.action in ("increase", "decrease"):
+        delta = max(1, min(body.delta, 25))
+        if body.action == "increase":
+            return min(50, max(1, current_count) + delta), "increase"
+        return max(1, current_count - delta), "decrease"
+
+    cmd = (body.command or "").strip().lower()
+    nums = [int(n) for n in re.findall(r"\b(\d+)\b", cmd)]
+    explicit_num = nums[0] if nums else None
+
+    increase_words = ("increase", "more", "add", "expand", "extra", "boost", "raise", "plus", "+")
+    decrease_words = ("decrease", "decresse", "reduce", "less", "fewer", "remove", "shrink", "lower", "minus", "-")
+
+    is_inc = any(w in cmd for w in increase_words)
+    is_dec = any(w in cmd for w in decrease_words)
+
+    if is_inc and not is_dec:
+        if explicit_num is not None:
+            if any(p in cmd for p in ("to ", "total", "make it", "give me", "want ")):
+                new_count = max(current_count + 1, min(50, explicit_num))
+            else:
+                new_count = min(50, current_count + explicit_num)
+        else:
+            new_count = min(50, current_count + body.delta)
+        return new_count, "increase"
+
+    if is_dec and not is_inc:
+        if explicit_num is not None:
+            if any(p in cmd for p in ("to ", "total", "make it", "only ", "keep ")):
+                new_count = max(1, min(current_count, explicit_num))
+            else:
+                new_count = max(1, current_count - explicit_num)
+        else:
+            new_count = max(1, current_count - body.delta)
+        return new_count, "decrease"
+
+    if explicit_num is not None:
+        new_count = max(1, min(50, explicit_num))
+        action = "increase" if new_count > current_count else ("decrease" if new_count < current_count else "set")
+        return new_count, action
+
+    # Default fallback if ambiguous command: add 3 more
+    return min(50, current_count + body.delta), "increase"
+
+
 @app.post("/api/projects/{project_id}/generate-tests", response_model=List[TestCaseResponse])
 def generate_tests(project_id: str, body: GenerateTestsRequest):
     with get_db() as conn:
@@ -408,69 +630,76 @@ def generate_tests(project_id: str, body: GenerateTestsRequest):
         proj["name"],
         reqs_text,
         retrieved_chunks,
-        body.types
+        body.types,
+        target_count=body.target_count,
+        custom_instruction=body.custom_instruction or "",
     )
 
-    now = get_utc_now_str()
-    saved_cases = []
+    return _persist_generated_tests(project_id, p_root, generated)
 
-    # Write generated pytest file to tests/test_generated.py in project
-    tests_dir = p_root / "tests"
-    tests_dir.mkdir(parents=True, exist_ok=True)
-    generated_test_file = tests_dir / "test_generated.py"
 
-    test_file_lines = [
-        "# Auto-generated pytest suite by TestPilot AI",
-        "import pytest\n"
-    ]
-
+@app.post("/api/projects/{project_id}/adjust-tests")
+def adjust_tests(project_id: str, body: AdjustTestsRequest):
+    """
+    Dynamically increases or decreases the number of generated test cases based on user command
+    (e.g. 'increase the testcases', 'decrease by 2', or +/- controls) while preserving existing coverage.
+    """
     with get_db() as conn:
-        conn.execute("DELETE FROM test_cases WHERE project_id = ?", (project_id,))
-        for case in generated:
-            case_id = str(uuid.uuid4())[:8]
-            evidence_json = json.dumps(case.get("evidence_snippets", []))
-            
-            conn.execute(
-                """INSERT INTO test_cases (
-                    id, project_id, test_uid, title, objective, type, priority,
-                    preconditions, steps, expected_result, test_code, rationale,
-                    confidence, evidence_snippets, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    case_id, project_id, case["test_uid"], case["title"], case["objective"],
-                    case["type"], case["priority"], case.get("preconditions", ""),
-                    case.get("steps", ""), case["expected_result"], case["test_code"],
-                    case.get("rationale", ""), case.get("confidence", 0.95),
-                    evidence_json, "active", now
-                )
-            )
+        proj = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail="Project not found")
 
-            test_file_lines.append(case["test_code"])
-            test_file_lines.append("\n")
+        reqs = conn.execute("SELECT content FROM requirements WHERE project_id = ?", (project_id,)).fetchall()
+        reqs_text = "\n".join(r["content"] for r in reqs)
 
-            saved_cases.append({
-                "id": case_id,
-                "project_id": project_id,
-                "test_uid": case["test_uid"],
-                "title": case["title"],
-                "objective": case["objective"],
-                "type": case["type"],
-                "priority": case["priority"],
-                "preconditions": case.get("preconditions", ""),
-                "steps": case.get("steps", ""),
-                "expected_result": case["expected_result"],
-                "test_code": case["test_code"],
-                "rationale": case.get("rationale", ""),
-                "confidence": case.get("confidence", 0.95),
-                "evidence_snippets": case.get("evidence_snippets", []),
-                "status": "active",
-                "created_at": now
-            })
+        existing_rows = conn.execute(
+            "SELECT * FROM test_cases WHERE project_id = ? ORDER BY test_uid ASC",
+            (project_id,)
+        ).fetchall()
 
-    # Save to disk as real test file so pytest can execute it immediately
-    generated_test_file.write_text("\n".join(test_file_lines), encoding="utf-8")
+    existing_cases = []
+    for r in existing_rows:
+        d = dict(r)
+        try:
+            d["evidence_snippets"] = json.loads(d.get("evidence_snippets") or "[]")
+        except Exception:
+            d["evidence_snippets"] = []
+        existing_cases.append(d)
 
-    return saved_cases
+    previous_count = len(existing_cases)
+    new_count, action_taken = _resolve_adjusted_count(previous_count, body)
+
+    p_root = Path(proj["root_path"])
+    retrieved_chunks = rag_engine.retrieve(project_id, reqs_text or "test cases and functionality", top_k=8)
+
+    if action_taken == "decrease" and existing_cases:
+        # Keep highest-priority tests first, preserving original order
+        priority_rank = {"high": 0, "medium": 1, "low": 2}
+        ranked_indices = sorted(
+            range(len(existing_cases)),
+            key=lambda i: (priority_rank.get(existing_cases[i].get("priority", "medium"), 1), i)
+        )[:new_count]
+        keep_set = set(ranked_indices)
+        adjusted = [existing_cases[i] for i in range(len(existing_cases)) if i in keep_set]
+    else:
+        adjusted = llm_service.generate_test_cases(
+            proj["name"],
+            reqs_text,
+            retrieved_chunks,
+            body.types,
+            target_count=new_count,
+            custom_instruction=body.command or "",
+            existing_cases=existing_cases,
+        )
+
+    saved_cases = _persist_generated_tests(project_id, p_root, adjusted)
+    return {
+        "previous_count": previous_count,
+        "new_count": len(saved_cases),
+        "action_taken": action_taken,
+        "message": f"Test cases {action_taken}d from {previous_count} to {len(saved_cases)}.",
+        "test_cases": saved_cases,
+    }
 
 @app.get("/api/projects/{project_id}/tests", response_model=List[TestCaseResponse])
 def list_test_cases(project_id: str):

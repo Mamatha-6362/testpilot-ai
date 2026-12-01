@@ -132,6 +132,26 @@ export const Projects: React.FC<ProjectsProps> = ({
     }
   };
 
+  const handleUploadRequirementFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!activeProject || !e.target.files || !e.target.files[0]) return;
+    const file = e.target.files[0];
+    try {
+      setUploadMessage(`Parsing ${file.name} and generating test cases...`);
+      const res = await api.uploadRequirements(activeProject.id, {
+        file,
+        replaceExisting: true,
+        autoGenerate: true,
+      });
+      const reqsRes = await api.getRequirements(activeProject.id);
+      setRequirements(reqsRes || []);
+      setUploadMessage(`Parsed ${res.filename} (${res.format.toUpperCase()}) and generated ${res.test_cases.length} test cases!`);
+      setTimeout(() => setUploadMessage(null), 5000);
+    } catch (err: any) {
+      setUploadMessage(`Requirement upload failed: ${err.message}`);
+    }
+    e.target.value = '';
+  };
+
   const handleUploadScreenshot = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!activeProject || !e.target.files || !e.target.files[0]) return;
     const file = e.target.files[0];
@@ -286,10 +306,17 @@ export const Projects: React.FC<ProjectsProps> = ({
         <div className="lg:col-span-5 space-y-4">
           {/* Requirements Box */}
           <div className="glass-panel p-5 space-y-3">
-            <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
-              <FileText className="w-4 h-4 text-cyan-400" />
-              Project Requirements & Spec
-            </h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                <FileText className="w-4 h-4 text-cyan-400" />
+                Project Requirements & Spec
+              </h2>
+              <label className="btn-secondary text-xs py-1 px-2.5 cursor-pointer flex items-center gap-1">
+                <Upload className="w-3.5 h-3.5 text-cyan-400" />
+                Upload Doc/PDF
+                <input type="file" onChange={handleUploadRequirementFile} className="hidden" />
+              </label>
+            </div>
 
             <form onSubmit={handleAddRequirement} className="space-y-2">
               <textarea
