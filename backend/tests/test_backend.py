@@ -287,3 +287,139 @@ def test_upload_any_format_and_increase_decrease_testcases():
     finally:
         client.delete(f"/api/projects/{proj_id}")
 
+
+def test_pymupdf_xlsx_scanned_ocr_and_error_handling():
+    import pymupdf
+    import openpyxl
+    from PIL import Image, ImageDraw
+    from backend.app.doc_parser import extract_document, DocumentParseError
+
+    # 1. Real PDF via PyMuPDF
+    pdf_doc = pymupdf.open()
+    page = pdf_doc.new_page()
+    page.insert_text((72, 72), "1. Users must enter a password between 8 and 20 characters.\n2. Invalid logins must return HTTP 401.")
+    pdf_bytes = pdf_doc.tobytes()
+    pdf_doc.close()
+
+    res_pdf = extract_document("auth_spec.pdf", pdf_bytes)
+    assert res_pdf.format_label == "pdf"
+    assert "between 8 and 20" in res_pdf.full_text
+
+    # 2. Scanned PDF (image-only PDF) -> OCR extraction
+    img = Image.new("RGB", (900, 220), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.text((30, 60), "SYSTEM MUST REJECT NEGATIVE ORDER AMOUNTS", fill=(0, 0, 0))
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="PNG")
+
+    scanned_pdf = pymupdf.open()
+    spage = scanned_pdf.new_page(width=900, height=220)
+    spage.insert_image(spage.rect, stream=img_buf.getvalue())
+    scanned_bytes = scanned_pdf.tobytes()
+    scanned_pdf.close()
+
+    res_scan = extract_document("scanned_reqs.pdf", scanned_bytes)
+    assert res_scan.used_ocr is True
+    assert "NEGATIVE" in res_scan.full_text.upper() or "ORDER" in res_scan.full_text.upper()
+
+    # 3. XLSX format via OpenPyXL
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Requirements"
+    ws.append(["Req ID", "Requirement"])
+    ws.append(["REQ-1", "System must allow exporting monthly reports as CSV and Excel."])
+    ws.append(["REQ-2", "File size must not exceed 10 MB."])
+    xlsx_buf = io.BytesIO()
+    wb.save(xlsx_buf)
+
+    res_xlsx = extract_document("reqs.xlsx", xlsx_buf.getvalue())
+    assert res_xlsx.format_label == "xlsx"
+    assert "exporting monthly reports" in res_xlsx.full_text
+
+    # 4. Empty, corrupted, and unsupported file handling
+    with pytest.raises(DocumentParseError):
+        extract_document("empty.txt", b"   ")
+    with pytest.raises(DocumentParseError):
+        extract_document("malware.exe", b"MZ\x90\x00")
+    with pytest.raises(DocumentParseError):
+        extract_document("broken.pdf", b"%PDF-1.4-corrupted-bytes")
+
+
+def test_data_cleaner_and_faiss_rag_pipeline_with_exports():
+    import openpyxl
+    from backend.app.data_cleaner import data_cleaner
+    from backend.app.doc_parser import ExtractedSegment
+
+    # Test cleaning preserves constraints & negatives while removing noise/duplicates/ambiguity
+    segments = [
+        ExtractedSegment(
+            source_file="spec.txt",
+            location="Page 1",
+            text=(
+                "Table of Contents\n"
+                "Page 1 of 3\n"
+                "1. Introduction ........ 1\n"
+                "1. User must verify OTP within 5 minutes.\n"
+                "2. User must verify OTP within 5 minutes.\n"
+                "3. System must not allow transfers exceeding 50000.\n"
+                "4. Application should be fast and user-friendly.\n"
+            ),
+        )
+    ]
+    cleaned, report = data_cleaner.clean_segments(segments)
+    assert report.noise_removed_count >= 2
+    assert report.exact_duplicates_removed >= 1
+    assert any("must not allow transfers exceeding 50000" in r.clean_text for r in cleaned)
+    assert any(r.is_ambiguous for r in cleaned)
+
+    # Test full API zero-prompt RAG pipeline + Excel/CSV export
+    req_txt = (
+        "1. Customers must authenticate with email and password before checkout.\n"
+        "2. Discount percentage must be between 0 and 100.\n"
+        "3. System must reject negative item quantities with a validation error.\n"
+        "4. Checkout page should load fast and look nice.\n"
+    ).encode("utf-8")
+
+    res = client.post(
+        "/api/rag/generate",
+        files={"file": ("ecommerce_reqs.txt", req_txt, "text/plain")},
+    )
+    assert res.status_code == 200
+    bundle = res.json()
+    assert bundle["summary"]["total_requirements_identified"] == 4
+    assert bundle["summary"]["total_test_cases_generated"] >= 6
+    assert bundle["summary"]["insufficient_info_count"] >= 1
+    assert "FAISS" in bundle["vector_store"]
+
+    # Every test case must contain all 10 required fields
+    required_keys = {
+        "test_case_id", "requirement_id", "test_scenario", "description",
+        "preconditions", "test_steps", "test_data", "expected_result",
+        "test_type", "priority",
+    }
+    for tc in bundle["test_cases"]:
+        assert required_keys.issubset(tc.keys())
+
+    # Test Excel (.xlsx) download
+    doc_id = bundle["doc_id"]
+    res_xlsx = client.get(f"/api/rag/export/{doc_id}/xlsx")
+    assert res_xlsx.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(res_xlsx.content))
+    assert "Generated Test Cases" in wb.sheetnames
+    assert "Summary & Coverage" in wb.sheetnames
+    assert "Clarifications Needed" in wb.sheetnames
+
+    # Test CSV download
+    res_csv = client.get(f"/api/rag/export/{doc_id}/csv")
+    assert res_csv.status_code == 200
+    assert "Test Case ID" in res_csv.text
+
+    # Test invalid file rejected with clean HTTP 400
+    res_bad = client.post(
+        "/api/rag/generate",
+        files={"file": ("bad.exe", b"binary", "application/octet-stream")},
+    )
+    assert res_bad.status_code == 400
+    assert "Unsupported file format" in res_bad.json()["detail"]
+
+

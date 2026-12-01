@@ -8,7 +8,8 @@ import {
   TestRun,
   Patch,
   EvaluationMetric,
-  AppSettings
+  AppSettings,
+  RagPipelineResult
 } from '../types';
 
 const API_BASE = '/api';
@@ -236,4 +237,30 @@ export const api = {
   // Exports
   exportUrl: (projectId: string, format: 'json' | 'csv' | 'pytest') =>
     `${API_BASE}/projects/${projectId}/export/${format}`,
+
+  // Zero-Prompt RAG Document -> Test Case Pipeline
+  generateFromDocument: async (file: File, targetCount?: number): Promise<RagPipelineResult> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (targetCount !== undefined) {
+      formData.append('target_count', String(targetCount));
+    }
+    const res = await fetch(`${API_BASE}/rag/generate`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      let detail = res.statusText;
+      try {
+        const err = await res.json();
+        detail = err.detail || detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail || 'Failed to process uploaded requirements document');
+    }
+    return res.json();
+  },
+  ragExportUrl: (docId: string, format: 'xlsx' | 'csv' | 'json') =>
+    `${API_BASE}/rag/export/${docId}/${format}`,
 };

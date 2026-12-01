@@ -28,7 +28,8 @@ from backend.app.schemas import (
     PatchResponse, GenerateTestsRequest, AdjustTestsRequest, GeneratePatchRequest,
     SettingsUpdate, EvaluationMetricItem
 )
-from backend.app.doc_parser import extract_text_from_upload
+from backend.app.doc_parser import extract_text_from_upload, DocumentParseError
+from backend.app.rag_pipeline import rag_pipeline
 from backend.app.rag_engine import rag_engine
 from backend.app.test_runner import test_runner
 from backend.app.llm_service import llm_service
@@ -338,7 +339,10 @@ async def upload_requirements_document(
 
         clean_name = Path(file.filename).name
         saved_filename = clean_name
-        extracted_text, detected_format = extract_text_from_upload(clean_name, raw_bytes)
+        try:
+            extracted_text, detected_format = extract_text_from_upload(clean_name, raw_bytes)
+        except DocumentParseError as parse_err:
+            raise HTTPException(status_code=400, detail=str(parse_err))
 
         # Save original uploaded requirement file inside project-scoped requirements_docs/
         docs_dir = p_root / "requirements_docs"
@@ -1065,6 +1069,100 @@ def export_test_report(project_id: str, export_format: str):
         return PlainTextResponse(content="\n".join(code_lines), headers={"Content-Disposition": f"attachment; filename=test_{project_id}.py"})
 
     raise HTTPException(status_code=400, detail="Unsupported format. Use 'json', 'csv', or 'pytest'.")
+
+
+# --- Automatic RAG Document -> Test Case Pipeline Endpoints ---
+
+RAG_RUNS_DIR = DATA_DIR / "rag_runs"
+RAG_RUNS_DIR.mkdir(parents=True, exist_ok=True)
+_rag_results_cache: Dict[str, Dict[str, Any]] = {}
+
+
+def _save_rag_bundle(doc_id: str, bundle: Dict[str, Any]) -> None:
+    _rag_results_cache[doc_id] = bundle
+    (RAG_RUNS_DIR / f"{doc_id}.json").write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+
+
+def _load_rag_bundle(doc_id: str) -> Dict[str, Any]:
+    if doc_id in _rag_results_cache:
+        return _rag_results_cache[doc_id]
+    file_path = RAG_RUNS_DIR / f"{doc_id}.json"
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"RAG session '{doc_id}' not found.")
+    bundle = json.loads(file_path.read_text(encoding="utf-8"))
+    _rag_results_cache[doc_id] = bundle
+    return bundle
+
+
+@app.post("/api/rag/generate")
+async def rag_generate_from_document(
+    file: UploadFile = File(...),
+    target_count: Optional[int] = Form(default=None),
+):
+    """
+    Zero-prompt RAG pipeline:
+    Upload PDF (including scanned OCR), DOCX, TXT, CSV, or XLSX ->
+    Extract -> Clean & Deduplicate -> SentenceTransformers + FAISS -> Generate Test Cases.
+    """
+    if not file or not file.filename:
+        raise HTTPException(status_code=400, detail="Please upload a requirements document.")
+
+    raw_bytes = await file.read()
+    if len(raw_bytes) > settings.max_upload_size_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file exceeds 25MB limit.")
+
+    try:
+        bundle = rag_pipeline.process_and_generate(
+            filename=file.filename,
+            raw_bytes=raw_bytes,
+            target_count=target_count,
+        )
+    except DocumentParseError as parse_err:
+        raise HTTPException(status_code=400, detail=str(parse_err))
+    except ValueError as val_err:
+        raise HTTPException(status_code=400, detail=str(val_err))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"RAG pipeline processing error: {exc}")
+
+    _save_rag_bundle(bundle["doc_id"], bundle)
+    return bundle
+
+
+@app.get("/api/rag/runs/{doc_id}")
+def get_rag_run(doc_id: str):
+    return _load_rag_bundle(doc_id)
+
+
+@app.get("/api/rag/export/{doc_id}/{export_format}")
+def export_rag_results(doc_id: str, export_format: str):
+    """Downloads generated test cases as Excel (.xlsx) or CSV (.csv)."""
+    bundle = _load_rag_bundle(doc_id)
+    base_name = Path(bundle.get("filename", "requirements")).stem
+    fmt = export_format.lower()
+
+    if fmt in ("xlsx", "excel"):
+        xlsx_bytes = rag_pipeline.export_excel_bytes(bundle)
+        return Response(
+            content=xlsx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.xlsx"'},
+        )
+    if fmt == "csv":
+        csv_bytes = rag_pipeline.export_csv_bytes(bundle.get("test_cases", []))
+        return Response(
+            content=csv_bytes,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.csv"'},
+        )
+    if fmt == "json":
+        return Response(
+            content=json.dumps(bundle, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.json"'},
+        )
+
+    raise HTTPException(status_code=400, detail="Unsupported export format. Use 'xlsx' or 'csv'.")
+
 
 # --- Frontend Static Files Serving ---
 FRONTEND_DIST = ROOT_DIR / "frontend" / "dist"

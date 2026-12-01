@@ -1,0 +1,4 @@
+# Optional heavy ML dependencies (already installed locally)
+# For cloud deployment on >2GB RAM instances, install alongside requirements.txt
+sentence-transformers>=3.0.0
+scikit-learn>=1.4.0

@@ -131,3 +131,67 @@ export interface AppSettings {
   has_openai: boolean;
   pytest_timeout_seconds: number;
 }
+
+export interface RagGeneratedTestCase {
+  test_case_id: string;
+  requirement_id: string;
+  test_scenario: string;
+  description: string;
+  preconditions: string;
+  test_steps: string;
+  test_data: string;
+  expected_result: string;
+  test_type: string;
+  priority: string;
+  needs_clarification?: boolean;
+  clarification_note?: string;
+  source_traceability?: string;
+  test_code?: string;
+}
+
+export interface RagInsufficientRequirement {
+  req_id: string;
+  source_reference: string;
+  requirement_text: string;
+  reason: string;
+}
+
+export interface RagPipelineResult {
+  doc_id: string;
+  filename: string;
+  format: string;
+  used_ocr: boolean;
+  warnings: string[];
+  encoder_backend: string;
+  vector_store: string;
+  summary: {
+    total_requirements_identified: number;
+    total_test_cases_generated: number;
+    test_cases_by_category: Record<string, number>;
+    insufficient_info_count: number;
+    cleaning_stats: {
+      raw_lines: number;
+      noise_removed: number;
+      empty_removed: number;
+      exact_duplicates_removed: number;
+      semantic_duplicates_removed: number;
+      irrelevant_filtered: number;
+    };
+  };
+  cleaning_logs: string[];
+  requirements: Array<{
+    req_id: string;
+    source_file: string;
+    location: string;
+    clean_text: string;
+    importance_score: number;
+    has_constraints: boolean;
+    has_negative_rule: boolean;
+    has_security_context: boolean;
+    is_ambiguous: boolean;
+    ambiguity_reason: string;
+  }>;
+  insufficient_requirements: RagInsufficientRequirement[];
+  test_cases: RagGeneratedTestCase[];
+  extracted_text: string;
+}
