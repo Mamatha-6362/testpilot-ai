@@ -14,6 +14,7 @@ import { Settings } from './pages/Settings';
 
 export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<TabType>('generate');
+  const [showSidebar, setShowSidebar] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [tests, setTests] = useState<TestCase[]>([]);
@@ -121,15 +122,19 @@ export const App: React.FC = () => {
         onLoadDemo={handleLoadDemo}
         settings={settings}
         isLoadingDemo={isLoadingDemo}
+        showSidebar={showSidebar}
+        onToggleSidebar={() => setShowSidebar((v) => !v)}
       />
 
       <div className="flex flex-1 overflow-hidden">
-        {/* Sidebar */}
-        <Sidebar
-          currentTab={currentTab}
-          onSelectTab={(tab) => setCurrentTab(tab)}
-          failedCount={activeFailuresCount}
-        />
+        {/* Sidebar (shown when user clicks "All Tools") */}
+        {showSidebar && (
+          <Sidebar
+            currentTab={currentTab}
+            onSelectTab={(tab) => setCurrentTab(tab)}
+            failedCount={activeFailuresCount}
+          />
+        )}
 
         {/* Main Content Area */}
         <main className="flex-1 overflow-y-auto p-6 md:p-8 bg-gradient-to-br from-slate-950 via-slate-900/40 to-slate-950">
