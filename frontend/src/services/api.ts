@@ -266,6 +266,24 @@ export const api = {
     `${API_BASE}/rag/export/${docId}/${format}`,
   getRagRuns: () => request<RagRunSummaryItem[]>('/rag/runs'),
   getRagRun: (docId: string) => request<RagPipelineResult>(`/rag/runs/${docId}`),
+  searchRagRun: (docId: string, query: string, topK = 6) =>
+    request<{
+      doc_id: string;
+      query: string;
+      vector_store: string;
+      matches: Array<{
+        req_id: string;
+        source_file: string;
+        location: string;
+        clean_text: string;
+        importance_score: number;
+        is_ambiguous: boolean;
+        ambiguity_reason: string;
+        score: number;
+      }>;
+    }>(`/rag/search/${docId}?query=${encodeURIComponent(query)}&top_k=${topK}`, {
+      method: 'POST',
+    }),
   adjustRagRun: (
     docId: string,
     payload: { action?: 'increase' | 'decrease'; delta?: number; command?: string }

@@ -498,6 +498,15 @@ def test_shopping_website_srs_end_to_end():
     assert wb["Requirement Traceability Matrix"].max_row > 20
     assert wb["Out of Scope & Non-Testable"].max_row > 5
 
+    # Verify live semantic RAG search over uploaded SRS requirements
+    res_search = client.post(f"/api/rag/search/{doc_id}", params={"query": "payment security", "top_k": 5})
+    assert res_search.status_code == 200
+    search_data = res_search.json()
+    assert search_data["doc_id"] == doc_id
+    assert len(search_data["matches"]) > 0
+    combined_matches = " ".join(m["clean_text"].lower() for m in search_data["matches"])
+    assert "payment" in combined_matches or "security" in combined_matches or "ssl" in combined_matches or "checkout" in combined_matches
+
     # Test invalid file rejected with clean HTTP 400
     res_bad = client.post(
         "/api/rag/generate",

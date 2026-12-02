@@ -1188,6 +1188,43 @@ def get_rag_run(doc_id: str):
     return _load_rag_bundle(doc_id)
 
 
+@app.post("/api/rag/search/{doc_id}")
+def search_rag_run(doc_id: str, query: str = Query(..., min_length=1), top_k: int = Query(default=6, ge=1, le=20)):
+    """Performs live FAISS semantic retrieval over the uploaded SRS requirements."""
+    from backend.app.embeddings_store import embeddings_store
+    from backend.app.data_cleaner import CleanedRequirement
+
+    bundle = _load_rag_bundle(doc_id)
+    if doc_id not in embeddings_store.indices:
+        reqs = [
+            CleanedRequirement(
+                req_id=r["req_id"],
+                source_file=r.get("source_file", bundle.get("filename", "")),
+                location=r.get("location", ""),
+                raw_text=r.get("clean_text", ""),
+                clean_text=r.get("clean_text", ""),
+                content_hash="",
+                category=r.get("category", "Functional"),
+                has_constraints=bool(r.get("has_constraints", False)),
+                has_negative_rule=bool(r.get("has_negative_rule", False)),
+                has_security_context=bool(r.get("has_security_context", False)),
+                is_ambiguous=bool(r.get("is_ambiguous", False)),
+                ambiguity_reason=r.get("ambiguity_reason", ""),
+                importance_score=float(r.get("importance_score", 0.5)),
+            )
+            for r in bundle.get("requirements", [])
+        ]
+        embeddings_store.build_index(doc_id, reqs)
+
+    matches = embeddings_store.retrieve(doc_id, query, top_k=top_k)
+    return {
+        "doc_id": doc_id,
+        "query": query,
+        "vector_store": bundle.get("vector_store", "FAISS IndexFlatIP"),
+        "matches": matches,
+    }
+
+
 @app.post("/api/rag/adjust/{doc_id}")
 def adjust_rag_run(
     doc_id: str,

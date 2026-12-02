@@ -23,12 +23,12 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [isLoadingDemo, setIsLoadingDemo] = useState(false);
   const [isIndexing, setIsIndexing] = useState(false);
+  const [activeDocName, setActiveDocName] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     initApp();
   }, []);
 
-  // When active project changes, fetch its tests, runs, and patches
   useEffect(() => {
     if (activeProject) {
       refreshProjectData(activeProject.id);
@@ -46,7 +46,6 @@ export const App: React.FC = () => {
       if (projs.length > 0) {
         setActiveProject(projs[0]);
       } else {
-        // Automatically load demo cart project if fresh install
         await handleLoadDemo();
       }
     } catch (err) {
@@ -113,21 +112,19 @@ export const App: React.FC = () => {
   const activeFailuresCount = latestRun ? latestRun.failed_count : 0;
 
   return (
-    <div className="flex flex-col min-h-screen bg-slate-950 text-slate-100 font-sans">
-      {/* Top Navigation */}
+    <div className="flex flex-col min-h-screen bg-[#060b18] text-slate-100 font-sans">
       <Navbar
-        projects={projects}
-        activeProject={activeProject}
-        onSelectProject={(p) => setActiveProject(p)}
-        onLoadDemo={handleLoadDemo}
         settings={settings}
-        isLoadingDemo={isLoadingDemo}
         showSidebar={showSidebar}
-        onToggleSidebar={() => setShowSidebar((v) => !v)}
+        onToggleSidebar={() => {
+          const next = !showSidebar;
+          setShowSidebar(next);
+          if (!next) setCurrentTab('generate');
+        }}
+        activeDocumentName={activeDocName}
       />
 
       <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
-        {/* Sidebar (shown when user clicks "All Tools") */}
         {showSidebar && (
           <Sidebar
             currentTab={currentTab}
@@ -139,8 +136,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {/* Main Content Area */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 md:p-8 bg-gradient-to-br from-slate-950 via-slate-900/40 to-slate-950">
+        <main className="flex-1 overflow-y-auto p-3 sm:p-5 md:p-7 bg-gradient-to-br from-[#060b18] via-[#0b1328] to-[#060b18]">
           <div className="max-w-7xl mx-auto">
             {currentTab === 'dashboard' && (
               <Dashboard
@@ -169,6 +165,16 @@ export const App: React.FC = () => {
                 activeProject={activeProject}
                 tests={tests}
                 onRefreshTests={() => activeProject && refreshProjectData(activeProject.id)}
+                settings={settings}
+                onRefreshSettings={async () => {
+                  const sett = await api.getSettings();
+                  setSettings(sett);
+                }}
+                onActiveDocumentChange={(name) => setActiveDocName(name)}
+                onOpenCodeTools={() => {
+                  setShowSidebar(true);
+                  setCurrentTab('runs');
+                }}
               />
             )}
 
