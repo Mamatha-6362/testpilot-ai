@@ -8,16 +8,17 @@ import {
   AppSettings,
 } from '../types';
 import { api } from '../services/api';
+import { StudioSidebar, StudioTab } from '../components/StudioSidebar';
+import { WorkflowStepper } from '../components/WorkflowStepper';
 import {
   Sparkles,
   Download,
-  Upload,
+  UploadCloud,
   FileText,
   CheckCircle2,
   AlertCircle,
   AlertTriangle,
   FileSpreadsheet,
-  RefreshCw,
   Eye,
   X,
   Plus,
@@ -25,20 +26,19 @@ import {
   Send,
   LayoutGrid,
   Table2,
-  Layers,
   SlidersHorizontal,
   GitBranch,
   BarChart3,
-  ShieldAlert,
   History,
   Search,
-  Home,
   Database,
-  FileCheck2,
-  ClipboardCheck,
-  Settings as SettingsIcon,
+  ShieldCheck,
+  HelpCircle,
+  Layers,
+  Check,
   ArrowRight,
   Wrench,
+  BookOpen,
 } from 'lucide-react';
 
 interface TestGenerationProps {
@@ -49,30 +49,12 @@ interface TestGenerationProps {
   onRefreshSettings?: () => void;
   onActiveDocumentChange?: (filename?: string) => void;
   onOpenCodeTools?: () => void;
+  mobileNavOpen?: boolean;
+  onCloseMobileNav?: () => void;
 }
 
-type StudioTab =
-  | 'overview'
-  | 'upload'
-  | 'requirements'
-  | 'retrieval'
-  | 'testcases'
-  | 'traceability'
-  | 'quality'
-  | 'reports'
-  | 'settings';
-
-const STUDIO_NAV: { id: StudioTab; label: string; icon: React.ReactNode }[] = [
-  { id: 'overview', label: 'Overview', icon: <Home className="w-4 h-4" /> },
-  { id: 'upload', label: 'Upload SRS', icon: <Upload className="w-4 h-4" /> },
-  { id: 'requirements', label: 'Requirements', icon: <FileText className="w-4 h-4" /> },
-  { id: 'retrieval', label: 'RAG Retrieval', icon: <Database className="w-4 h-4" /> },
-  { id: 'testcases', label: 'Test Cases', icon: <ClipboardCheck className="w-4 h-4" /> },
-  { id: 'traceability', label: 'Traceability', icon: <GitBranch className="w-4 h-4" /> },
-  { id: 'quality', label: 'Quality Review', icon: <BarChart3 className="w-4 h-4" /> },
-  { id: 'reports', label: 'Reports', icon: <FileCheck2 className="w-4 h-4" /> },
-  { id: 'settings', label: 'Settings', icon: <SettingsIcon className="w-4 h-4" /> },
-];
+type ExportFormat = 'xlsx' | 'csv' | 'json';
+type CoverageMode = 'standard' | 'comprehensive' | 'focused';
 
 const SAMPLE_REQUIREMENTS_CONTENT = `Software Requirements Specification - E-Commerce Checkout
 1. Users must authenticate with a valid email and password before accessing checkout.
@@ -89,8 +71,10 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
   onRefreshSettings,
   onActiveDocumentChange,
   onOpenCodeTools,
+  mobileNavOpen = false,
+  onCloseMobileNav = () => {},
 }) => {
-  const [activeTab, setActiveTab] = useState<StudioTab>('upload');
+  const [activeTab, setActiveTab] = useState<StudioTab>('home');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -99,11 +83,18 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
   const [result, setResult] = useState<RagPipelineResult | null>(null);
   const [recentRuns, setRecentRuns] = useState<RagRunSummaryItem[]>([]);
 
+  // Enterprise Configuration options
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('xlsx');
+  const [includeSourceCitations, setIncludeSourceCitations] = useState(true);
+  const [flagClarifications, setFlagClarifications] = useState(true);
+  const [separateOutOfScope, setSeparateOutOfScope] = useState(true);
+  const [coverageMode, setCoverageMode] = useState<CoverageMode>('standard');
+
   // Requirements tab filters
   const [reqFilter, setReqFilter] = useState<string>('all');
   const [reqSearch, setReqSearch] = useState<string>('');
 
-  // RAG Retrieval tab state
+  // RAG Retrieval state
   const [ragQuery, setRagQuery] = useState<string>('');
   const [ragMatches, setRagMatches] = useState<
     Array<{
@@ -123,8 +114,8 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards');
   const [inspectedCase, setInspectedCase] = useState<RagGeneratedTestCase | null>(null);
-  const [isAdjusting, setIsAdjusting] = useState<boolean>(false);
-  const [adjustInput, setAdjustInput] = useState<string>('');
+  const [isAdjusting, setIsAdjusting] = useState(false);
+  const [adjustInput, setAdjustInput] = useState('');
 
   // Settings tab state
   const [geminiKey, setGeminiKey] = useState('');
@@ -157,7 +148,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         setResult(latest);
       }
     } catch {
-      // ignore if none yet
+      // ignore if empty on initial startup
     }
   };
 
@@ -196,10 +187,17 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
   const runGeneration = async (fileToProcess: File) => {
     setErrorMsg(null);
     setIsProcessing(true);
-    setStatusText('Extracting text, cleaning noise, building FAISS vector index & generating test cases...');
+    setStatusText(
+      'Extracting document text, deduplicating noise, building FAISS vector index & generating grounded test cases...'
+    );
 
     try {
-      const data = await api.generateFromDocument(fileToProcess);
+      let data = await api.generateFromDocument(fileToProcess);
+      if (coverageMode === 'comprehensive' && data.test_cases.length < 25) {
+        data = await api.adjustRagRun(data.doc_id, { action: 'increase', delta: 5 });
+      } else if (coverageMode === 'focused' && data.test_cases.length > 10) {
+        data = await api.adjustRagRun(data.doc_id, { action: 'decrease', delta: 3 });
+      }
       setResult(data);
       setCategoryFilter('all');
       setRagMatches([]);
@@ -222,14 +220,18 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
   };
 
   const handleTrySample = async () => {
-    const sampleFile = new File([SAMPLE_REQUIREMENTS_CONTENT], 'sample_requirements.txt', {
+    const sampleFile = new File([SAMPLE_REQUIREMENTS_CONTENT], 'sample_checkout_srs.txt', {
       type: 'text/plain',
     });
     setSelectedFile(sampleFile);
     await runGeneration(sampleFile);
   };
 
-  const handleAdjust = async (payload: { action?: 'increase' | 'decrease'; delta?: number; command?: string }) => {
+  const handleAdjust = async (payload: {
+    action?: 'increase' | 'decrease';
+    delta?: number;
+    command?: string;
+  }) => {
     if (!result) return;
     try {
       setIsAdjusting(true);
@@ -268,11 +270,11 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         openai_api_key: openaiKey.trim() || undefined,
         pytest_timeout_seconds: timeoutSec,
       });
-      setSettingsMsg('Settings updated on backend successfully.');
+      setSettingsMsg('Server configuration updated successfully.');
       if (onRefreshSettings) await onRefreshSettings();
       setTimeout(() => setSettingsMsg(null), 4000);
     } catch (err: any) {
-      setErrorMsg(err.message || 'Failed to save settings.');
+      setErrorMsg(err.message || 'Failed to update server settings.');
     }
   };
 
@@ -283,13 +285,14 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
       : testCases.filter((tc) => tc.test_type === categoryFilter);
 
   const quality = result?.summary.quality_evaluation;
-  const oosItems = result?.out_of_scope_and_non_testable || [];
+  const oosItems = separateOutOfScope ? result?.out_of_scope_and_non_testable || [] : [];
   const rtmRows = result?.traceability_matrix || [];
   const requirements = result?.requirements || [];
 
   const filteredReqs = requirements.filter((r) => {
     if (reqFilter === 'clarification' && !r.is_ambiguous) return false;
-    if (reqFilter !== 'all' && reqFilter !== 'clarification' && r.category !== reqFilter) return false;
+    if (reqFilter !== 'all' && reqFilter !== 'clarification' && r.category !== reqFilter)
+      return false;
     if (reqSearch.trim()) {
       const q = reqSearch.toLowerCase();
       return (
@@ -301,756 +304,596 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     return true;
   });
 
-  const badgeStyleForType = (type: string) => {
-    if (type === 'Positive' || type === 'Functional') return 'badge-glow-cyan';
-    if (type === 'Negative' || type === 'Exception Handling') return 'badge-glow-rose';
-    if (type === 'Boundary Value') return 'badge-glow-amber';
-    return 'badge-glow-emerald';
+  const typePillClass = (type: string) => {
+    if (type === 'Positive' || type === 'Functional')
+      return 'bg-indigo-50 text-indigo-700 border-indigo-200';
+    if (type === 'Negative' || type === 'Exception Handling')
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    if (type === 'Boundary Value')
+      return 'bg-amber-50 text-amber-700 border-amber-200';
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200';
   };
 
-  const priorityBadge = (priority: string) => {
-    if (priority === 'High') return 'text-rose-300 bg-rose-950/60 border-rose-800/50';
-    if (priority === 'Medium') return 'text-amber-300 bg-amber-950/60 border-amber-800/50';
-    return 'text-slate-300 bg-slate-900 border-slate-700';
+  const priorityPillClass = (priority: string) => {
+    if (priority === 'High') return 'bg-rose-50 text-rose-700 border-rose-200';
+    if (priority === 'Medium') return 'bg-amber-50 text-amber-700 border-amber-200';
+    return 'bg-slate-100 text-slate-700 border-slate-200';
   };
 
-  const stepActive = (step: 1 | 2 | 3) => {
-    if (step === 1) return Boolean(selectedFile) || Boolean(result);
-    if (step === 2) return isProcessing || Boolean(result);
-    return Boolean(result);
-  };
+  const duplicateRemovedTotal =
+    (result?.summary.cleaning_stats?.exact_duplicates_removed ?? 0) +
+    (result?.summary.cleaning_stats?.semantic_duplicates_removed ?? 0);
 
-  const renderEmptyState = (title: string) => (
-    <div className="glass-panel p-8 sm:p-10 text-center space-y-3">
-      <Upload className="w-9 h-9 text-cyan-400 mx-auto" />
-      <h3 className="text-base font-bold text-white">{title}</h3>
-      <p className="text-xs text-slate-400 max-w-md mx-auto">
-        Upload an SRS or requirements document in Upload SRS first, or try the built-in sample file.
-      </p>
-      <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+  const renderEmptyState = (title: string, subtitle?: string) => (
+    <div className="saas-card p-10 text-center space-y-4">
+      <div className="w-12 h-12 rounded-2xl bg-violet-50 border border-violet-200 flex items-center justify-center mx-auto">
+        <UploadCloud className="w-6 h-6 text-violet-700" />
+      </div>
+      <div className="space-y-1">
+        <h3 className="text-base font-bold text-slate-900">{title}</h3>
+        <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+          {subtitle ||
+            'Upload a requirements specification on Home first, or run the built-in sample SRS to explore results.'}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
         <button
           type="button"
-          onClick={() => setActiveTab('upload')}
-          className="btn-primary text-xs py-2 px-4"
+          onClick={() => setActiveTab('home')}
+          className="btn-royal px-4 py-2 text-xs sm:text-sm"
         >
-          Go to Upload SRS
+          Go to Upload Workspace
         </button>
         <button
           type="button"
           onClick={handleTrySample}
-          className="btn-secondary text-xs py-2 px-4"
+          className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold transition-colors"
         >
-          Try Sample File
+          Try Sample SRS
         </button>
       </div>
     </div>
   );
 
-  const startStudioFromSession = (docId: string) => {
-    handleLoadSavedRun(docId);
-  };
-
-  // In all-in-one Studio view, pressing Generate transitions into showing the complete live workspace right in place
   return (
-    <div className="flex flex-col flex-1 w-full min-h-full bg-[#070d1f]">
-      {/* Flush Single-Row Navigation & Quick Session Bar */}
-      <div className="border-b border-slate-800/80 bg-[#0a132b] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {STUDIO_NAV.map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`px-3 py-1 rounded-full text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
-                  isActive
-                    ? 'bg-white text-slate-950 shadow-sm'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                }`}
-              >
-                <span>{item.label === 'Upload SRS' ? 'All-in-One Studio' : item.label}</span>
-                {item.id === 'requirements' && requirements.length > 0 && (
-                  <span className={`text-[10px] font-mono px-1.5 rounded-full ${isActive ? 'bg-blue-100 text-blue-700' : 'bg-slate-800 text-cyan-300'}`}>
-                    {requirements.length}
-                  </span>
-                )}
-                {item.id === 'testcases' && testCases.length > 0 && (
-                  <span className={`text-[10px] font-mono px-1.5 rounded-full ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-800 text-emerald-300'}`}>
-                    {testCases.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+    <div className="flex-1 flex flex-col min-h-full bg-slate-50 text-slate-900">
+      {/* Fixed Left Navy Sidebar + Mobile Drawer */}
+      <StudioSidebar
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        requirementsCount={requirements.length}
+        testCasesCount={testCases.length}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={onCloseMobileNav}
+        onOpenCodeTools={onOpenCodeTools}
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          {recentRuns.length > 0 && (
-            <select
-              value={result?.doc_id || ''}
-              onChange={(e) => e.target.value && startStudioFromSession(e.target.value)}
-              className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none max-w-[220px]"
-              aria-label="Switch saved SRS session"
-            >
-              {recentRuns.map((run) => (
-                <option key={run.doc_id} value={run.doc_id}>
-                  {run.filename} ({run.total_test_cases} TCs)
-                </option>
-              ))}
-            </select>
-          )}
-          {result && (
-            <a
-              href={api.ragExportUrl(result.doc_id, 'xlsx')}
-              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Export Excel</span>
-            </a>
-          )}
-        </div>
-      </div>
-
-      {/* Main Content Container: Full-width edge-to-edge clarity layout with zero dead spaces */}
-      <div className="flex-1 px-4 sm:px-6 py-4 space-y-4">
-        {/* Error Alert */}
+      {/* Main Content Wrapper */}
+      <div className="flex-1 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {/* Global Error Banner */}
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-700/60 text-xs font-mono text-rose-200 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>{errorMsg}</span>
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs sm:text-sm text-rose-800 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span className="font-medium">{errorMsg}</span>
             </div>
-            <button onClick={() => setErrorMsg(null)} className="text-rose-300 hover:text-white">
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              className="text-rose-500 hover:text-rose-800 p-1"
+              aria-label="Dismiss error"
+            >
               <X className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        {/* ==================== TAB: ALL-IN-ONE STUDIO (Upload + Complete Output in One Place) ==================== */}
-        {activeTab === 'upload' && (
-          <div className="space-y-4">
-            {/* Compact Full-Width SRS Upload & Generate Strip (Zero images, crystal clear) */}
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
-              className={`rounded-2xl border p-4 sm:p-5 transition-all ${
-                isDragging
-                  ? 'border-sky-400 bg-blue-950/35'
-                  : 'border-slate-800 bg-gradient-to-r from-[#0b1736] via-[#101f47] to-[#171b48]'
-              }`}
-            >
-              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                {/* Title + 3 clear step pills */}
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <h1 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">
-                      TestPilot AI Studio — Single-Workspace RAG Output
-                    </h1>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/20 text-sky-300 border border-blue-400/30">
-                      No API Key Required
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-300">
-                    Upload PDF, DOCX, DOC, TXT, CSV, or XLSX requirements to extract rules, verify traceability, adjust counts, and export Excel — all on one screen.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] font-semibold">
-                    <span className={`px-2 py-0.5 rounded-full ${stepActive(1) ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}>
-                      1. Upload SRS
-                    </span>
-                    <span className="text-slate-600">&rarr;</span>
-                    <span className={`px-2 py-0.5 rounded-full ${stepActive(2) ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400'}`}>
-                      2. FAISS Analyze &amp; Generate
-                    </span>
-                    <span className="text-slate-600">&rarr;</span>
-                    <span className={`px-2 py-0.5 rounded-full ${stepActive(3) ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-400'}`}>
-                      3. Review &amp; Export 5-Sheet Excel
-                    </span>
-                  </div>
+        {/* ==================== TAB: HOME (Main Enterprise Studio Dashboard) ==================== */}
+        {activeTab === 'home' && (
+          <div className="space-y-6">
+            {/* Session Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
+                  Test Generation Workspace
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500">
+                  Upload software requirements, configure traceability rules, generate RAG test suites, and export Excel reports.
+                </p>
+              </div>
+              {recentRuns.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-medium text-slate-500 hidden sm:inline">
+                    Recent Session:
+                  </span>
+                  <select
+                    value={result?.doc_id || ''}
+                    onChange={(e) => e.target.value && handleLoadSavedRun(e.target.value)}
+                    className="px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-800 shadow-sm focus:border-violet-500 focus:outline-none max-w-[240px]"
+                    aria-label="Load recent SRS session"
+                  >
+                    {recentRuns.map((run) => (
+                      <option key={run.doc_id} value={run.doc_id}>
+                        {run.filename} ({run.total_test_cases} TCs)
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              )}
+            </div>
 
-                {/* Upload Controls */}
-                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                  <label className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold cursor-pointer inline-flex items-center gap-2 shadow-md shadow-blue-600/25 transition-colors">
-                    <Upload className="w-4 h-4" />
-                    <span>{selectedFile ? 'Change File' : 'Choose SRS File'}</span>
-                    <input
-                      type="file"
-                      accept=".pdf,.docx,.doc,.txt,.csv,.xlsx,.xls,.md,.rtf,.json"
-                      onChange={(e) => {
-                        handleFileChosen(e.target.files?.[0]);
-                        e.target.value = '';
-                      }}
-                      className="hidden"
-                    />
-                  </label>
+            {/* 4-Step Workflow Visualization */}
+            <WorkflowStepper
+              hasFile={Boolean(selectedFile)}
+              isConfigured={true}
+              isGenerating={isProcessing}
+              hasResult={Boolean(result)}
+              onStepClick={(step) => {
+                if (step === 4 && result) setActiveTab('reports');
+              }}
+            />
 
-                  {selectedFile && (
-                    <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-xs text-slate-200 flex items-center gap-2 max-w-[210px]">
-                      <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                      <span className="truncate">{selectedFile.name}</span>
+            {/* Primary 2-Column Enterprise Studio Grid */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+              {/* Left 7 Cols: Requirements Upload + Prominent Generate CTA */}
+              <div className="xl:col-span-7 space-y-5">
+                <div className="saas-card p-6 space-y-5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-violet-700">
+                        Step 1 &middot; Input Document
+                      </span>
+                      <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                        Requirements Upload
+                      </h3>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                      PDF, DOCX, DOC, TXT, CSV, XLSX
+                    </span>
+                  </div>
+
+                  {/* Drag-and-Drop Upload Area */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={handleDrop}
+                    className={`rounded-2xl border-2 border-dashed px-6 py-9 text-center space-y-4 transition-all ${
+                      isDragging
+                        ? 'border-violet-600 bg-violet-50/70'
+                        : 'border-slate-300 bg-slate-50/70 hover:border-violet-400 hover:bg-violet-50/30'
+                    }`}
+                  >
+                    <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#0f172a] to-violet-700 text-white flex items-center justify-center mx-auto shadow-md shadow-violet-500/20">
+                      <UploadCloud className="w-6 h-6" />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-base font-bold text-slate-900">
+                        Drag and drop your SRS document here
+                      </div>
+                      <p className="text-xs text-slate-500">
+                        Automatic parsing &amp; OCR extraction for scanned PDFs, Word docs, spreadsheets, and text specs
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                      <label className="px-4 py-2.5 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold cursor-pointer inline-flex items-center gap-2 shadow-sm transition-colors">
+                        <FileText className="w-4 h-4 text-violet-300" />
+                        <span>Choose File</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.docx,.doc,.txt,.csv,.xlsx,.xls,.md,.rtf,.json"
+                          onChange={(e) => {
+                            handleFileChosen(e.target.files?.[0]);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+
                       <button
                         type="button"
-                        onClick={() => setSelectedFile(null)}
-                        className="text-slate-400 hover:text-white shrink-0"
-                        title="Clear selected file"
+                        onClick={handleTrySample}
+                        disabled={isProcessing}
+                        className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors disabled:opacity-50"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <Sparkles className="w-4 h-4 text-violet-600" />
+                        <span>Try Sample SRS</span>
                       </button>
                     </div>
-                  )}
+                  </div>
 
+                  {/* Uploaded File Status Bar */}
+                  <div
+                    className={`rounded-xl border px-4 py-3 flex items-center justify-between gap-3 ${
+                      selectedFile
+                        ? 'bg-emerald-50/70 border-emerald-200'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                          selectedFile ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-500'
+                        }`}
+                      >
+                        <FileText className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                          {selectedFile ? selectedFile.name : 'No requirements file selected yet'}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {selectedFile
+                            ? `${(selectedFile.size / 1024).toFixed(1)} KB · Validated & Ready for RAG Pipeline`
+                            : 'Choose a document above or click Try Sample SRS'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {selectedFile && (
+                        <>
+                          <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+                            <Check className="w-3 h-3" /> Uploaded
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedFile(null)}
+                            className="text-slate-400 hover:text-slate-700 p-1 rounded-lg hover:bg-slate-200/70"
+                            aria-label="Clear uploaded file"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Main Prominent Purple Generate Action Button */}
                   <button
                     type="button"
                     onClick={handleGenerate}
                     disabled={isProcessing || !selectedFile}
-                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#2563eb] to-[#7c3aed] hover:opacity-95 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-lg shadow-blue-600/25 disabled:opacity-40 cursor-pointer"
+                    className="btn-royal w-full py-3.5 px-6 text-sm sm:text-base"
                   >
-                    <Sparkles className={`w-4 h-4 ${isProcessing ? 'animate-spin' : ''}`} />
-                    <span>{isProcessing ? 'Processing...' : 'Generate Test Cases'}</span>
-                    {!isProcessing && <ArrowRight className="w-4 h-4" />}
+                    <Sparkles className={`w-5 h-5 ${isProcessing ? 'animate-spin' : ''}`} />
+                    <span>
+                      {isProcessing
+                        ? 'Running RAG Analysis & Generating Test Cases...'
+                        : 'Generate Test Cases'}
+                    </span>
+                    {!isProcessing && <ArrowRight className="w-5 h-5" />}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={handleTrySample}
-                    disabled={isProcessing}
-                    className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700 hover:border-cyan-500 text-xs font-medium text-slate-200 transition-colors disabled:opacity-40"
-                  >
-                    Try Sample SRS
-                  </button>
+                  {statusText && (
+                    <div className="p-3.5 rounded-xl bg-violet-50 border border-violet-200 text-xs sm:text-sm text-violet-900 flex items-center gap-2.5">
+                      <Sparkles className="w-4 h-4 animate-spin text-violet-600 shrink-0" />
+                      <span className="font-medium">{statusText}</span>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {statusText && (
-                <div className="mt-3 p-2.5 rounded-lg bg-blue-950/60 border border-blue-700/50 text-xs text-sky-200 flex items-center gap-2">
-                  <Sparkles className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
-                  <span>{statusText}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Unified Clarity Output Section Right Below in the Same Screen */}
-            {result ? (
-              <div className="space-y-4">
-                {/* 4 Clear Summary KPIs */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-400">Testable Requirements</div>
-                    <div className="flex items-baseline justify-between mt-1">
-                      <span className="text-2xl font-extrabold text-white">{result.summary.total_requirements_identified}</span>
-                      <span className="text-[11px] text-slate-400">{oosItems.length} Out-of-Scope</span>
-                    </div>
-                  </div>
-                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-400">Generated Test Cases</div>
-                    <div className="flex items-baseline justify-between mt-1">
-                      <span className="text-2xl font-extrabold text-emerald-400">{result.summary.total_test_cases_generated}</span>
-                      <span className="text-[11px] text-slate-400">
-                        {Object.keys(result.summary.test_cases_by_category).length} Types
+              {/* Right 5 Cols: Configuration Controls + About This Tool Information Card */}
+              <div className="xl:col-span-5 space-y-5">
+                {/* Configuration Section */}
+                <div className="saas-card p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-violet-700">
+                        Step 2 &middot; Pipeline Controls
                       </span>
+                      <h3 className="text-base font-bold text-slate-900">
+                        Configuration Options
+                      </h3>
                     </div>
-                  </div>
-                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-400">Requirement Coverage</div>
-                    <div className="flex items-baseline justify-between mt-1">
-                      <span className="text-2xl font-extrabold text-cyan-400">{quality?.requirement_coverage_pct ?? 100}%</span>
-                      <span className="text-[11px] text-slate-400">Grounding {quality?.grounding_score_pct ?? 100}%</span>
-                    </div>
-                  </div>
-                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
-                    <div className="text-[11px] font-medium text-slate-400">Clarifications Needed</div>
-                    <div className="flex items-baseline justify-between mt-1">
-                      <span className="text-2xl font-extrabold text-amber-400">{result.summary.insufficient_info_count}</span>
-                      <span className="text-[11px] text-slate-400">
-                        {(result.summary.cleaning_stats?.exact_duplicates_removed ?? 0) +
-                          (result.summary.cleaning_stats?.semantic_duplicates_removed ?? 0)}{' '}
-                        Duplicates Removed
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Inline Count Controls + Instant 5-Sheet Excel / CSV / JSON Downloads */}
-                <div className="rounded-xl bg-[#0c162e] border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold text-white flex items-center gap-1.5 mr-1">
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
-                      Adjust Count:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjust({ action: 'decrease', delta: 3 })}
-                      disabled={isAdjusting || testCases.length <= 1}
-                      className="btn-danger text-xs py-1 px-2.5 disabled:opacity-40"
-                    >
-                      <Minus className="w-3 h-3" /> 3
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAdjust({ action: 'increase', delta: 3 })}
-                      disabled={isAdjusting || testCases.length >= 60}
-                      className="btn-success text-xs py-1 px-2.5 disabled:opacity-40"
-                    >
-                      <Plus className="w-3 h-3" /> 3
-                    </button>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (adjustInput.trim()) handleAdjust({ command: adjustInput.trim() });
-                      }}
-                      className="flex items-center gap-1.5"
-                    >
-                      <input
-                        type="text"
-                        value={adjustInput}
-                        onChange={(e) => setAdjustInput(e.target.value)}
-                        placeholder="e.g. 'add 5 negative tests' or 'reduce to 10'"
-                        className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none w-52 sm:w-64"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isAdjusting || !adjustInput.trim()}
-                        className="btn-primary text-xs py-1 px-3 disabled:opacity-40"
-                      >
-                        Apply
-                      </button>
-                    </form>
+                    <SlidersHorizontal className="w-4 h-4 text-slate-400" />
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <a
-                      href={api.ragExportUrl(result.doc_id, 'xlsx')}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      5-Sheet Excel (.xlsx)
-                    </a>
-                    <a
-                      href={api.ragExportUrl(result.doc_id, 'csv')}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1"
-                    >
-                      <Download className="w-3.5 h-3.5" /> CSV
-                    </a>
-                    <a
-                      href={api.ragExportUrl(result.doc_id, 'json')}
-                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1"
-                    >
-                      JSON
-                    </a>
-                  </div>
-                </div>
-
-                {/* Split All-in-One Output Grid: Left = Requirements & RAG Search, Right = Clear Test Cases */}
-                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-                  {/* Left 4 Columns: Requirements Digest & Live FAISS Search */}
-                  <div className="xl:col-span-4 rounded-xl bg-[#0c162e] border border-slate-800 p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="text-sm font-bold text-white">
-                        Requirements &amp; RAG Search ({requirements.length})
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('requirements')}
-                        className="text-[11px] text-cyan-400 hover:underline"
-                      >
-                        Full View
-                      </button>
-                    </div>
-
-                    <form onSubmit={handleRagSearch} className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={ragQuery}
-                        onChange={(e) => setRagQuery(e.target.value)}
-                        placeholder="Search requirements (e.g. payment)..."
-                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={isSearchingRag || !ragQuery.trim()}
-                        className="btn-primary text-xs py-1.5 px-3 disabled:opacity-40"
-                      >
-                        <Search className="w-3.5 h-3.5" />
-                      </button>
-                      {ragMatches.length > 0 && (
+                  {/* Export Format Selector */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700 block">
+                      Primary Report Export Format
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'xlsx', label: 'Excel (.xlsx)' },
+                          { id: 'csv', label: 'CSV Table' },
+                          { id: 'json', label: 'JSON Bundle' },
+                        ] as const
+                      ).map((fmt) => (
                         <button
+                          key={fmt.id}
                           type="button"
-                          onClick={() => {
-                            setRagMatches([]);
-                            setRagQuery('');
-                          }}
-                          className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
-                          title="Reset search"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </form>
-
-                    <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
-                      {(ragMatches.length > 0 ? ragMatches : requirements).map((item) => (
-                        <div
-                          key={item.req_id}
-                          className={`p-3 rounded-lg bg-slate-950/80 border text-xs space-y-1 ${
-                            item.is_ambiguous ? 'border-amber-700/60' : 'border-slate-800'
+                          onClick={() => setExportFormat(fmt.id)}
+                          className={`py-2 px-2.5 rounded-xl text-xs font-semibold border transition-all ${
+                            exportFormat === fmt.id
+                              ? 'border-violet-600 bg-violet-50 text-violet-800 shadow-sm'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2 font-mono">
-                            <span className="text-cyan-300 font-bold">{item.req_id}</span>
-                            {'score' in item ? (
-                              <span className="text-emerald-400 text-[11px]">
-                                Match {(item.score * 100).toFixed(0)}%
-                              </span>
-                            ) : (
-                              <span className="text-slate-400 text-[11px]">
-                                {'category' in item ? item.category : 'Functional'}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-slate-200 leading-relaxed">{item.clean_text}</p>
-                          {item.is_ambiguous && (
-                            <div className="text-[11px] text-amber-400">
-                              Clarification needed: {item.ambiguity_reason}
-                            </div>
-                          )}
-                        </div>
+                          {fmt.label}
+                        </button>
                       ))}
                     </div>
                   </div>
 
-                  {/* Right 8 Columns: Clear Interactive Test Cases */}
-                  <div className="xl:col-span-8 rounded-xl bg-[#0c162e] border border-slate-800 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setCategoryFilter('all')}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold border ${
-                            categoryFilter === 'all'
-                              ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
-                              : 'bg-slate-900 text-slate-400 border-slate-800'
-                          }`}
-                        >
-                          All ({testCases.length})
-                        </button>
-                        {Object.entries(result.summary.test_cases_by_category).map(([cat, count]) => (
-                          <button
-                            key={cat}
-                            type="button"
-                            onClick={() => setCategoryFilter(cat)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border ${
-                              categoryFilter === cat
-                                ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
-                                : 'bg-slate-900 text-slate-400 border-slate-800'
-                            }`}
-                          >
-                            {cat} ({count})
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
-                        <button
-                          type="button"
-                          onClick={() => setViewMode('cards')}
-                          className={`px-2 py-1 rounded text-xs inline-flex items-center gap-1 ${
-                            viewMode === 'cards' ? 'bg-slate-800 text-cyan-300' : 'text-slate-400'
-                          }`}
-                        >
-                          <LayoutGrid className="w-3.5 h-3.5" /> Cards
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setViewMode('table')}
-                          className={`px-2 py-1 rounded text-xs inline-flex items-center gap-1 ${
-                            viewMode === 'table' ? 'bg-slate-800 text-cyan-300' : 'text-slate-400'
-                          }`}
-                        >
-                          <Table2 className="w-3.5 h-3.5" /> Table
-                        </button>
-                      </div>
-                    </div>
-
-                    {viewMode === 'cards' ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[540px] overflow-y-auto pr-1">
-                        {filteredCases.map((tc) => (
-                          <div
-                            key={tc.test_case_id}
-                            className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-700/60 transition-colors space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-slate-900 text-cyan-300 border border-cyan-800/50">
-                                  {tc.test_case_id}
-                                </span>
-                                <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-blue-950 text-blue-300 border border-blue-800/50">
-                                  {tc.requirement_id}
-                                </span>
-                                <span className={`px-2 py-0.5 rounded text-[11px] font-mono border ${badgeStyleForType(tc.test_type)}`}>
-                                  {tc.test_type}
-                                </span>
-                              </div>
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${priorityBadge(tc.priority)}`}>
-                                {tc.priority}
-                              </span>
-                            </div>
-
-                            <h3 className="text-xs sm:text-sm font-bold text-white leading-snug">
-                              {tc.test_scenario}
-                            </h3>
-
-                            <div className="text-[11px] text-slate-300 space-y-1">
-                              <div>
-                                <span className="text-slate-400 font-semibold">Preconditions: </span>
-                                {tc.preconditions}
-                              </div>
-                              <div>
-                                <span className="text-slate-400 font-semibold">Steps: </span>
-                                <span className="whitespace-pre-line">{tc.test_steps}</span>
-                              </div>
-                              <div>
-                                <span className="text-slate-400 font-semibold">Test Data: </span>
-                                <span className="font-mono text-amber-300">{tc.test_data}</span>
-                              </div>
-                              <div>
-                                <span className="text-emerald-400 font-semibold">Expected: </span>
-                                {tc.expected_result}
-                              </div>
-                            </div>
-
-                            <div className="pt-1 flex justify-end">
-                              <button
-                                type="button"
-                                onClick={() => setInspectedCase(tc)}
-                                className="text-[11px] text-cyan-400 hover:underline inline-flex items-center gap-1"
-                              >
-                                <Eye className="w-3 h-3" /> Source Traceability
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead className="bg-slate-950 text-slate-400 font-mono text-[11px] sticky top-0">
-                            <tr>
-                              <th className="p-2.5 border-b border-slate-800">TC ID</th>
-                              <th className="p-2.5 border-b border-slate-800">Req ID</th>
-                              <th className="p-2.5 border-b border-slate-800">Type</th>
-                              <th className="p-2.5 border-b border-slate-800">Scenario</th>
-                              <th className="p-2.5 border-b border-slate-800">Expected Result</th>
-                              <th className="p-2.5 border-b border-slate-800">Priority</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800/70">
-                            {filteredCases.map((tc) => (
-                              <tr key={tc.test_case_id} className="hover:bg-slate-900/50">
-                                <td className="p-2.5 font-mono text-cyan-300 whitespace-nowrap">{tc.test_case_id}</td>
-                                <td className="p-2.5 font-mono text-blue-300 whitespace-nowrap">{tc.requirement_id}</td>
-                                <td className="p-2.5 whitespace-nowrap">{tc.test_type}</td>
-                                <td className="p-2.5 text-white font-medium">{tc.test_scenario}</td>
-                                <td className="p-2.5 text-slate-300">{tc.expected_result}</td>
-                                <td className="p-2.5 whitespace-nowrap">{tc.priority}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
+                  {/* Suite Density */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-slate-700 block">
+                      Test Suite Depth Preset
+                    </label>
+                    <select
+                      value={coverageMode}
+                      onChange={(e) => setCoverageMode(e.target.value as CoverageMode)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800 focus:border-violet-500 focus:outline-none"
+                    >
+                      <option value="standard">Standard Suite (Balanced Coverage)</option>
+                      <option value="comprehensive">
+                        Comprehensive (+Boundary, Security &amp; Edge Cases)
+                      </option>
+                      <option value="focused">Focused Core Regression Suite</option>
+                    </select>
                   </div>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-xl bg-[#0c162e] border border-slate-800 p-8 text-center space-y-3">
-                <h2 className="text-base font-bold text-white">Ready for Your Requirements Document</h2>
-                <p className="text-xs text-slate-400 max-w-lg mx-auto">
-                  Choose any PDF, DOCX, DOC, TXT, CSV, or XLSX SRS file above (or click Try Sample SRS) to generate traceable test cases, detect clarifications, and export your 5-sheet Excel report right here.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
 
-        {/* ==================== TAB: OVERVIEW ==================== */}
-        {activeTab === 'overview' && (
-          <div className="space-y-5">
-            {result ? (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="glass-panel p-4 space-y-1">
-                    <div className="text-xs text-slate-400">Testable Requirements</div>
-                    <div className="text-2xl font-extrabold text-white">
-                      {result.summary.total_requirements_identified}
+                  {/* Traceability Matrix Options */}
+                  <div className="space-y-2 pt-1">
+                    <div className="text-xs font-semibold text-slate-700">
+                      Traceability Matrix &amp; QA Rules
                     </div>
-                    <div className="text-[11px] text-slate-500">{oosItems.length} OOS / Non-Testable</div>
-                  </div>
-                  <div className="glass-panel p-4 space-y-1">
-                    <div className="text-xs text-slate-400">Generated Test Cases</div>
-                    <div className="text-2xl font-extrabold text-emerald-400">
-                      {result.summary.total_test_cases_generated}
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {Object.keys(result.summary.test_cases_by_category).length} categories
-                    </div>
-                  </div>
-                  <div className="glass-panel p-4 space-y-1">
-                    <div className="text-xs text-slate-400">Requirement Coverage</div>
-                    <div className="text-2xl font-extrabold text-cyan-400">
-                      {quality?.requirement_coverage_pct ?? 100}%
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      Grounding: {quality?.grounding_score_pct ?? 0}%
-                    </div>
-                  </div>
-                  <div className="glass-panel p-4 space-y-1">
-                    <div className="text-xs text-slate-400">Clarifications Flagged</div>
-                    <div className="text-2xl font-extrabold text-amber-400">
-                      {result.summary.insufficient_info_count}
-                    </div>
-                    <div className="text-[11px] text-slate-500">Zero hallucinated rules</div>
-                  </div>
-                </div>
-
-                <div className="glass-panel p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-bold text-white">Active SRS Summary</h2>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('testcases')}
-                        className="btn-primary text-xs py-1.5 px-3"
+                    {[
+                      {
+                        label: 'Include requirement source citations (RTM)',
+                        checked: includeSourceCitations,
+                        onChange: setIncludeSourceCitations,
+                      },
+                      {
+                        label: 'Detect ambiguous / clarification-needed rules',
+                        checked: flagClarifications,
+                        onChange: setFlagClarifications,
+                      },
+                      {
+                        label: 'Separate Out-of-Scope & non-testable items',
+                        checked: separateOutOfScope,
+                        onChange: setSeparateOutOfScope,
+                      },
+                    ].map((opt) => (
+                      <label
+                        key={opt.label}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 cursor-pointer hover:bg-slate-100/70 transition-colors"
                       >
-                        View Test Cases
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('upload')}
-                        className="btn-secondary text-xs py-1.5 px-3"
-                      >
-                        Upload New SRS
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
-                    {Object.entries(result.summary.test_cases_by_category).map(([cat, cnt]) => (
-                      <div key={cat} className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 flex justify-between">
-                        <span className="text-slate-300">{cat}</span>
-                        <strong className="text-cyan-400">{cnt}</strong>
-                      </div>
+                        <span className="text-xs text-slate-700 font-medium">{opt.label}</span>
+                        <input
+                          type="checkbox"
+                          checked={opt.checked}
+                          onChange={(e) => opt.onChange(e.target.checked)}
+                          className="w-4 h-4 accent-violet-700 rounded cursor-pointer"
+                        />
+                      </label>
                     ))}
                   </div>
                 </div>
-              </>
-            ) : (
-              renderEmptyState('No SRS Document Processed Yet')
-            )}
 
-            {/* Recent Persisted Sessions */}
-            <div className="glass-panel p-5 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-white">
-                <History className="w-4 h-4 text-cyan-400" />
-                Recent Saved SRS Sessions ({recentRuns.length})
-              </div>
-              {recentRuns.length === 0 ? (
-                <p className="text-xs text-slate-400">No previous runs saved yet.</p>
-              ) : (
-                <div className="divide-y divide-slate-800/80">
-                  {recentRuns.slice(0, 6).map((run) => (
-                    <div key={run.doc_id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div>
-                        <span className="font-semibold text-white">{run.filename}</span>
-                        <span className="ml-2 font-mono text-[11px] text-slate-400">
-                          {run.total_requirements} reqs &middot; {run.total_test_cases} test cases &middot; {run.coverage_pct}% coverage
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleLoadSavedRun(run.doc_id, 'testcases')}
-                        className="btn-secondary text-xs py-1 px-3"
-                      >
-                        Open Session
-                      </button>
+                {/* Information Panel: About This Tool */}
+                <div className="saas-card p-6 space-y-3 bg-gradient-to-br from-white via-white to-indigo-50/40">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-lg bg-[#0f172a] text-white flex items-center justify-center">
+                      <BookOpen className="w-4 h-4 text-violet-300" />
                     </div>
-                  ))}
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">About This Tool</h3>
+                      <p className="text-[11px] text-slate-500">
+                        Enterprise RAG-grounded QA automation pipeline
+                      </p>
+                    </div>
+                  </div>
+                  <ul className="space-y-2 text-xs text-slate-600">
+                    {[
+                      {
+                        title: 'AI-Powered Requirements Analysis',
+                        desc: 'Cleans duplicates, classifies rules, and flags ambiguity.',
+                      },
+                      {
+                        title: 'RAG-Based Retrieval',
+                        desc: 'FAISS + MiniLM vector search grounds every requirement chunk.',
+                      },
+                      {
+                        title: 'Test Case Generation',
+                        desc: 'Positive, Negative, Boundary, Security & Functional test steps.',
+                      },
+                      {
+                        title: 'Traceability Verification',
+                        desc: 'Full Requirement Traceability Matrix (RTM) coverage checks.',
+                      },
+                      {
+                        title: 'Excel Report Export',
+                        desc: 'Ready-to-share 5-sheet QA workbook (.xlsx), CSV & JSON.',
+                      },
+                    ].map((item) => (
+                      <li key={item.title} className="flex items-start gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-violet-600 shrink-0 mt-0.5" />
+                        <span>
+                          <strong className="text-slate-900">{item.title}:</strong> {item.desc}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
-              )}
+              </div>
             </div>
+
+            {/* Active Session Executive Results Strip (Shown on Home once a run is ready) */}
+            {result && (
+              <div className="saas-card p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-200">
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                      Step 4 &middot; Latest Generated Output
+                    </span>
+                    <h3 className="text-lg font-extrabold text-slate-900">
+                      {result.filename} — Quality &amp; Coverage Overview
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={api.ragExportUrl(result.doc_id, exportFormat)}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-2 shadow-sm transition-colors"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download {exportFormat.toUpperCase()} Report</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('testcases')}
+                      className="px-4 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <span>Explore All {testCases.length} Test Cases</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4 Crisp KPI Metric Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-xs font-semibold text-slate-500">Testable Requirements</div>
+                    <div className="text-2xl font-extrabold text-slate-900 mt-1">
+                      {result.summary.total_requirements_identified}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {oosItems.length} Out-of-Scope separated
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-violet-50/60 border border-violet-200">
+                    <div className="text-xs font-semibold text-violet-700">Generated Test Cases</div>
+                    <div className="text-2xl font-extrabold text-violet-900 mt-1">
+                      {result.summary.total_test_cases_generated}
+                    </div>
+                    <div className="text-[11px] text-violet-700/80 mt-0.5">
+                      {Object.keys(result.summary.test_cases_by_category).length} test categories
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-emerald-50/60 border border-emerald-200">
+                    <div className="text-xs font-semibold text-emerald-700">Coverage &amp; Grounding</div>
+                    <div className="text-2xl font-extrabold text-emerald-900 mt-1">
+                      {quality?.requirement_coverage_pct ?? 100}%
+                    </div>
+                    <div className="text-[11px] text-emerald-700/80 mt-0.5">
+                      {quality?.grounding_score_pct ?? 100}% strictly RAG grounded
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200">
+                    <div className="text-xs font-semibold text-amber-800">Clarifications Needed</div>
+                    <div className="text-2xl font-extrabold text-amber-900 mt-1">
+                      {flagClarifications ? result.summary.insufficient_info_count : 0}
+                    </div>
+                    <div className="text-[11px] text-amber-800/80 mt-0.5">
+                      {duplicateRemovedTotal} duplicate rules removed
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
         {/* ==================== TAB: REQUIREMENTS ==================== */}
         {activeTab === 'requirements' &&
           (result ? (
-            <div className="space-y-4">
-              <div className="glass-panel p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-1 min-w-[200px] max-w-md bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-800">
-                  <Search className="w-4 h-4 text-slate-500" />
-                  <input
-                    type="text"
-                    value={reqSearch}
-                    onChange={(e) => setReqSearch(e.target.value)}
-                    placeholder="Search requirements..."
-                    className="bg-transparent text-xs text-slate-200 focus:outline-none w-full"
-                  />
+            <div className="space-y-5">
+              <div className="saas-card p-5 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-extrabold text-slate-900">
+                    Extracted &amp; Cleaned Requirements ({requirements.length})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Deduplicated requirements classified by testability and ambiguity ({duplicateRemovedTotal} duplicates removed)
+                  </p>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {['all', 'Functional', 'Business Rule', 'Security', 'Acceptance Criteria', 'clarification'].map((f) => (
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-2 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
+                    <Search className="w-4 h-4 text-slate-400" />
+                    <input
+                      type="text"
+                      value={reqSearch}
+                      onChange={(e) => setReqSearch(e.target.value)}
+                      placeholder="Filter requirements..."
+                      className="bg-transparent text-xs text-slate-800 focus:outline-none w-44"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {['all', 'Functional', 'Business Rule', 'Security', 'Acceptance Criteria', 'clarification'].map(
+                  (f) => (
                     <button
                       key={f}
                       type="button"
                       onClick={() => setReqFilter(f)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-mono border ${
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
                         reqFilter === f
-                          ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
-                          : 'bg-slate-900 text-slate-400 border-slate-800'
+                          ? 'bg-[#0f172a] text-white border-[#0f172a]'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {f === 'all' ? `All (${requirements.length})` : f === 'clarification' ? `Clarifications (${result.insufficient_requirements.length})` : f}
+                      {f === 'all'
+                        ? `All (${requirements.length})`
+                        : f === 'clarification'
+                          ? `Clarifications (${result.insufficient_requirements.length})`
+                          : f}
                     </button>
-                  ))}
-                </div>
+                  )
+                )}
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {filteredReqs.map((r) => (
                   <div
                     key={r.req_id}
-                    className={`glass-panel p-4 space-y-2 border ${
-                      r.is_ambiguous ? 'border-amber-700/50' : 'border-slate-800'
+                    className={`saas-card saas-card-hover p-4 space-y-2 border-l-4 ${
+                      r.is_ambiguous ? 'border-l-amber-500' : 'border-l-violet-600'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="px-2 py-0.5 rounded text-xs font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-800/50">
+                        <span className="px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
                           {r.req_id}
                         </span>
-                        <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-800 text-slate-200">
+                        <span className="px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-700">
                           {r.category || 'Functional'}
                         </span>
-                        <span className="text-[11px] font-mono text-slate-400">{r.location}</span>
+                        <span className="text-[11px] font-mono text-slate-500">{r.location}</span>
                         {r.has_security_context && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono badge-glow-emerald">Security</span>
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            Security
+                          </span>
                         )}
                         {r.has_negative_rule && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono badge-glow-rose">Negative Rule</span>
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200">
+                            Negative Rule
+                          </span>
                         )}
                         {r.is_ambiguous && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono badge-glow-amber">Needs Clarification</span>
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                            Clarification Needed
+                          </span>
                         )}
                       </div>
-                      <span className="text-[11px] font-mono text-slate-400">
-                        Importance: <strong className="text-white">{Math.round(r.importance_score * 100)}%</strong>
+                      <span className="text-xs font-semibold text-slate-500">
+                        Priority Score:{' '}
+                        <strong className="text-slate-900">{Math.round(r.importance_score * 100)}%</strong>
                       </span>
                     </div>
-                    <p className="text-xs sm:text-sm text-slate-200">{r.clean_text}</p>
+                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">{r.clean_text}</p>
                     {r.is_ambiguous && r.ambiguity_reason && (
-                      <div className="text-[11px] font-mono text-amber-400">
+                      <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
                         Clarification Note: {r.ambiguity_reason}
                       </div>
                     )}
@@ -1059,78 +902,95 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
               </div>
             </div>
           ) : (
-            renderEmptyState('Upload an SRS to View Extracted & Cleaned Requirements')
+            renderEmptyState('No Requirements Extracted Yet')
           ))}
 
         {/* ==================== TAB: RAG RETRIEVAL ==================== */}
         {activeTab === 'retrieval' &&
           (result ? (
-            <div className="space-y-4">
-              <div className="glass-panel p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-white">FAISS Semantic Vector Retrieval</h2>
-                    <p className="text-xs text-slate-400">
-                      Encoder: <span className="font-mono text-cyan-300">{result.encoder_backend}</span> &bull; Index:{' '}
-                      <span className="font-mono text-emerald-300">{result.vector_store}</span>
-                    </p>
+            <div className="saas-card p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                <div>
+                  <h2 className="text-lg font-extrabold text-slate-900">
+                    FAISS Vector Database Retrieval
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Encoder: <span className="font-mono text-violet-700 font-semibold">{result.encoder_backend}</span>{' '}
+                    &bull; Vector Index:{' '}
+                    <span className="font-mono text-emerald-700 font-semibold">{result.vector_store}</span>
+                  </p>
+                </div>
+                <Database className="w-5 h-5 text-violet-600" />
+              </div>
+
+              <form onSubmit={handleRagSearch} className="flex flex-wrap gap-2.5">
+                <input
+                  type="text"
+                  value={ragQuery}
+                  onChange={(e) => setRagQuery(e.target.value)}
+                  placeholder="Query indexed SRS requirements (e.g. 'payment security', 'discount validation', 'login password')..."
+                  className="flex-1 min-w-[240px] px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-900 focus:border-violet-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={isSearchingRag || !ragQuery.trim()}
+                  className="btn-royal px-5 py-2.5 text-xs sm:text-sm"
+                >
+                  <Search className="w-4 h-4" />
+                  <span>{isSearchingRag ? 'Retrieving...' : 'Retrieve Context'}</span>
+                </button>
+              </form>
+
+              {ragMatches.length > 0 ? (
+                <div className="space-y-3 pt-2">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Top Matching Requirement Chunks ({ragMatches.length})
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {ragMatches.map((m) => (
+                      <div
+                        key={m.req_id}
+                        className="p-4 rounded-xl bg-slate-50 border border-slate-200 hover:border-violet-300 transition-colors space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 font-mono text-xs">
+                          <span className="font-bold text-indigo-800">
+                            {m.req_id} &bull; {m.location}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold">
+                            {(m.score * 100).toFixed(1)}% Match
+                          </span>
+                        </div>
+                        <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                          {m.clean_text}
+                        </p>
+                      </div>
+                    ))}
                   </div>
                 </div>
-
-                <form onSubmit={handleRagSearch} className="flex flex-wrap gap-2">
-                  <input
-                    type="text"
-                    value={ragQuery}
-                    onChange={(e) => setRagQuery(e.target.value)}
-                    placeholder="Query FAISS vector database (e.g. 'payment security', 'cart quantity', 'password length')..."
-                    className="flex-1 min-w-[220px] p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none font-mono"
-                  />
-                  <button
-                    type="submit"
-                    disabled={isSearchingRag || !ragQuery.trim()}
-                    className="btn-primary text-xs py-2.5 px-5 disabled:opacity-40"
-                  >
-                    <Search className="w-3.5 h-3.5" />
-                    {isSearchingRag ? 'Searching FAISS...' : 'Retrieve Context'}
-                  </button>
-                </form>
-
-                {ragMatches.length > 0 && (
-                  <div className="space-y-2 pt-3 border-t border-slate-800">
-                    <div className="text-xs font-mono font-bold text-cyan-400">
-                      Top Retrieved Context Chunks ({ragMatches.length})
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {ragMatches.map((m) => (
-                        <div key={m.req_id} className="p-3 rounded-xl bg-slate-950 border border-cyan-800/40 text-xs space-y-1">
-                          <div className="flex items-center justify-between font-mono">
-                            <span className="text-cyan-300 font-bold">{m.req_id} &bull; {m.location}</span>
-                            <span className="text-emerald-400">Similarity: {(m.score * 100).toFixed(1)}%</span>
-                          </div>
-                          <p className="text-slate-200">{m.clean_text}</p>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
+              ) : (
+                <div className="p-8 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs sm:text-sm text-slate-500">
+                  Enter a topic or keyword above to query semantic cosine similarity across all indexed requirements in {result.filename}.
+                </div>
+              )}
             </div>
           ) : (
-            renderEmptyState('Upload an SRS to Query the FAISS Vector Store')
+            renderEmptyState('Upload an SRS to Search the Vector Database')
           ))}
 
         {/* ==================== TAB: TEST CASES ==================== */}
         {activeTab === 'testcases' &&
           (result ? (
-            <div className="space-y-4">
-              {/* Increase / Decrease + Quick Export Bar */}
-              <div className="glass-panel p-4 sm:p-5 space-y-3 border border-cyan-900/40">
+            <div className="space-y-5">
+              {/* Interactive Count Control & Export Toolbar */}
+              <div className="saas-card p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
-                    <span className="text-sm font-bold text-white">
-                      Test Cases ({testCases.length})
-                    </span>
+                  <div>
+                    <h2 className="text-lg font-extrabold text-slate-900">
+                      Generated Test Cases ({testCases.length})
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Each test case includes Requirement ID, preconditions, numbered steps, test data, expected results, and RAG traceability
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1138,16 +998,15 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                       type="button"
                       onClick={() => handleAdjust({ action: 'decrease', delta: 3 })}
                       disabled={isAdjusting || testCases.length <= 1}
-                      className="btn-danger text-xs py-1.5 px-3 disabled:opacity-40"
+                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-40"
                     >
-                      <Minus className="w-3.5 h-3.5" />
-                      Decrease (-3)
+                      <Minus className="w-3.5 h-3.5" /> Decrease (-3)
                     </button>
                     <button
                       type="button"
                       onClick={() => handleAdjust({ action: 'decrease', delta: 1 })}
                       disabled={isAdjusting || testCases.length <= 1}
-                      className="btn-secondary text-xs py-1.5 px-2.5 disabled:opacity-40"
+                      className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
                     >
                       -1
                     </button>
@@ -1155,7 +1014,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                       type="button"
                       onClick={() => handleAdjust({ action: 'increase', delta: 1 })}
                       disabled={isAdjusting || testCases.length >= 60}
-                      className="btn-secondary text-xs py-1.5 px-2.5 disabled:opacity-40"
+                      className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
                     >
                       +1
                     </button>
@@ -1163,10 +1022,9 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                       type="button"
                       onClick={() => handleAdjust({ action: 'increase', delta: 3 })}
                       disabled={isAdjusting || testCases.length >= 60}
-                      className="btn-success text-xs py-1.5 px-3 disabled:opacity-40"
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-40"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Increase (+3)
+                      <Plus className="w-3.5 h-3.5" /> Increase (+3)
                     </button>
                   </div>
                 </div>
@@ -1182,30 +1040,30 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                     type="text"
                     value={adjustInput}
                     onChange={(e) => setAdjustInput(e.target.value)}
-                    placeholder="Ask here (e.g. 'increase testcases', 'add 5 more', 'decrease', 'reduce to 4')..."
-                    className="flex-1 min-w-[200px] p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+                    placeholder="Natural language control (e.g. 'add 5 negative tests', 'reduce to 10 test cases')..."
+                    className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-900 focus:border-violet-500 focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={isAdjusting || !adjustInput.trim()}
-                    className="btn-primary text-xs py-2.5 px-4 rounded-xl disabled:opacity-40"
+                    className="btn-royal px-4 py-2 text-xs sm:text-sm"
                   >
                     <Send className="w-3.5 h-3.5" />
-                    {isAdjusting ? 'Updating...' : 'Update'}
+                    <span>{isAdjusting ? 'Updating...' : 'Apply'}</span>
                   </button>
                 </form>
               </div>
 
-              {/* Category Filter + View Mode */}
+              {/* Filter & Layout Toggle */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setCategoryFilter('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
                       categoryFilter === 'all'
-                        ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
-                        : 'bg-slate-900/80 text-slate-400 border-slate-800'
+                        ? 'bg-[#0f172a] text-white border-[#0f172a]'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                     }`}
                   >
                     All ({testCases.length})
@@ -1214,11 +1072,11 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setCategoryFilter(categoryFilter === cat ? 'all' : cat)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium border ${
+                      onClick={() => setCategoryFilter(cat)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border ${
                         categoryFilter === cat
-                          ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
-                          : 'bg-slate-900/80 text-slate-400 border-slate-800'
+                          ? 'bg-[#0f172a] text-white border-[#0f172a]'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                       }`}
                     >
                       {cat} ({count})
@@ -1226,121 +1084,132 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                   ))}
                 </div>
 
-                <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-1 text-xs">
+                <div className="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200">
                   <button
                     type="button"
                     onClick={() => setViewMode('cards')}
-                    className={`px-3 py-1 rounded-md flex items-center gap-1.5 ${
-                      viewMode === 'cards' ? 'bg-cyan-600 text-white font-semibold' : 'text-slate-400'
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                      viewMode === 'cards' ? 'bg-violet-600 text-white' : 'text-slate-600'
                     }`}
                   >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    Cards
+                    <LayoutGrid className="w-3.5 h-3.5" /> Cards
                   </button>
                   <button
                     type="button"
                     onClick={() => setViewMode('table')}
-                    className={`px-3 py-1 rounded-md flex items-center gap-1.5 ${
-                      viewMode === 'table' ? 'bg-cyan-600 text-white font-semibold' : 'text-slate-400'
+                    className={`px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                      viewMode === 'table' ? 'bg-violet-600 text-white' : 'text-slate-600'
                     }`}
                   >
-                    <Table2 className="w-3.5 h-3.5" />
-                    Table
+                    <Table2 className="w-3.5 h-3.5" /> Table
                   </button>
                 </div>
               </div>
 
               {viewMode === 'cards' ? (
-                <div className="grid grid-cols-1 gap-4">
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                   {filteredCases.map((tc) => (
-                    <div
-                      key={tc.test_case_id}
-                      className={`glass-panel p-5 space-y-3 border ${
-                        tc.needs_clarification ? 'border-amber-700/50' : 'border-slate-800'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="px-2.5 py-0.5 rounded-md text-xs font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-700/50">
-                              {tc.test_case_id}
-                            </span>
-                            <span className={`px-2.5 py-0.5 rounded-md text-[11px] font-mono font-bold uppercase ${badgeStyleForType(tc.test_type)}`}>
-                              {tc.test_type}
-                            </span>
-                            <span className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold border ${priorityBadge(tc.priority)}`}>
-                              {tc.priority} Priority
-                            </span>
-                            <span className="text-[11px] font-mono text-slate-400">{tc.requirement_id}</span>
-                          </div>
-                          <h3 className="text-base font-bold text-white">{tc.test_scenario}</h3>
-                          <p className="text-xs text-slate-300">{tc.description}</p>
+                    <div key={tc.test_case_id} className="saas-card saas-card-hover p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-2.5 py-0.5 rounded-lg text-xs font-mono font-bold bg-[#0f172a] text-white">
+                            {tc.test_case_id}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg text-xs font-mono font-semibold bg-violet-50 text-violet-800 border border-violet-200">
+                            {tc.requirement_id}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${typePillClass(
+                              tc.test_type
+                            )}`}
+                          >
+                            {tc.test_type}
+                          </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setInspectedCase(tc)}
-                          className="btn-secondary text-xs py-1.5 px-3 shrink-0"
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${priorityPillClass(
+                            tc.priority
+                          )}`}
                         >
-                          <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                          Source
-                        </button>
+                          {tc.priority} Priority
+                        </span>
                       </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
-                        <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-                          <div className="text-[11px] font-mono uppercase text-slate-400 font-semibold">Test Steps</div>
-                          <div className="text-xs text-slate-200 whitespace-pre-line">{tc.test_steps}</div>
+                      <h3 className="text-sm font-bold text-slate-900 leading-snug">
+                        {tc.test_scenario}
+                      </h3>
+
+                      <div className="text-xs text-slate-600 space-y-1.5 bg-slate-50 rounded-xl p-3.5 border border-slate-200/70">
+                        <div>
+                          <strong className="text-slate-900">Preconditions:</strong> {tc.preconditions}
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-                          <div className="text-[11px] font-mono uppercase text-slate-400 font-semibold">Test Data &amp; Preconditions</div>
-                          <div className="text-xs text-sky-300 font-mono">{tc.test_data}</div>
-                          <div className="text-[11px] text-slate-400 pt-1">{tc.preconditions}</div>
+                        <div>
+                          <strong className="text-slate-900">Steps:</strong>{' '}
+                          <span className="whitespace-pre-line">{tc.test_steps}</span>
                         </div>
-                        <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1">
-                          <div className="text-[11px] font-mono uppercase text-slate-400 font-semibold">Expected Result</div>
-                          <div className={`text-xs ${tc.needs_clarification ? 'text-amber-300' : 'text-emerald-300'}`}>
-                            {tc.expected_result}
-                          </div>
+                        <div>
+                          <strong className="text-slate-900">Test Data:</strong>{' '}
+                          <span className="font-mono text-violet-800 bg-violet-50 px-1.5 py-0.5 rounded">
+                            {tc.test_data}
+                          </span>
+                        </div>
+                        <div>
+                          <strong className="text-emerald-700">Expected Result:</strong>{' '}
+                          {tc.expected_result}
                         </div>
                       </div>
+
+                      {includeSourceCitations && (
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setInspectedCase(tc)}
+                            className="text-xs font-semibold text-violet-700 hover:text-violet-900 inline-flex items-center gap-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> View RAG Source Traceability
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="glass-panel overflow-hidden">
+                <div className="saas-card overflow-hidden">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs border-collapse">
-                      <thead className="bg-slate-900/90 text-slate-300 font-mono text-[11px] border-b border-slate-800">
+                      <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
                         <tr>
-                          <th className="py-3 px-3">ID</th>
-                          <th className="py-3 px-3">Requirement</th>
-                          <th className="py-3 px-3 min-w-[180px]">Scenario</th>
-                          <th className="py-3 px-3 min-w-[200px]">Description</th>
-                          <th className="py-3 px-3 min-w-[150px]">Preconditions</th>
-                          <th className="py-3 px-3 min-w-[190px]">Steps</th>
-                          <th className="py-3 px-3 min-w-[140px]">Test Data</th>
-                          <th className="py-3 px-3 min-w-[180px]">Expected Result</th>
-                          <th className="py-3 px-3">Type</th>
-                          <th className="py-3 px-3">Priority</th>
+                          <th className="p-3">TC ID</th>
+                          <th className="p-3">Req ID</th>
+                          <th className="p-3">Type</th>
+                          <th className="p-3">Scenario</th>
+                          <th className="p-3">Test Data</th>
+                          <th className="p-3">Expected Result</th>
+                          <th className="p-3">Priority</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/80">
+                      <tbody className="divide-y divide-slate-200">
                         {filteredCases.map((tc) => (
-                          <tr key={tc.test_case_id} className="hover:bg-slate-900/50 align-top">
-                            <td className="py-3 px-3 font-mono font-bold text-cyan-400 whitespace-nowrap">{tc.test_case_id}</td>
-                            <td className="py-3 px-3 font-mono text-[11px] text-slate-300 whitespace-nowrap">{tc.requirement_id}</td>
-                            <td className="py-3 px-3 font-semibold text-white">{tc.test_scenario}</td>
-                            <td className="py-3 px-3 text-slate-300">{tc.description}</td>
-                            <td className="py-3 px-3 text-slate-400">{tc.preconditions}</td>
-                            <td className="py-3 px-3 text-slate-300 whitespace-pre-line font-mono text-[11px]">{tc.test_steps}</td>
-                            <td className="py-3 px-3 text-sky-300 font-mono text-[11px]">{tc.test_data}</td>
-                            <td className={`py-3 px-3 ${tc.needs_clarification ? 'text-amber-300' : 'text-emerald-300'}`}>{tc.expected_result}</td>
-                            <td className="py-3 px-3 whitespace-nowrap">
-                              <span className={`px-2 py-0.5 rounded text-[10px] font-mono uppercase font-bold ${badgeStyleForType(tc.test_type)}`}>
-                                {tc.test_type}
+                          <tr key={tc.test_case_id} className="hover:bg-slate-50">
+                            <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                              {tc.test_case_id}
+                            </td>
+                            <td className="p-3 font-mono text-violet-700 whitespace-nowrap">
+                              {tc.requirement_id}
+                            </td>
+                            <td className="p-3 whitespace-nowrap">{tc.test_type}</td>
+                            <td className="p-3 font-medium text-slate-900">{tc.test_scenario}</td>
+                            <td className="p-3 font-mono text-slate-600">{tc.test_data}</td>
+                            <td className="p-3 text-slate-700">{tc.expected_result}</td>
+                            <td className="p-3 whitespace-nowrap">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${priorityPillClass(
+                                  tc.priority
+                                )}`}
+                              >
+                                {tc.priority}
                               </span>
                             </td>
-                            <td className="py-3 px-3 whitespace-nowrap font-mono font-bold text-slate-200">{tc.priority}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1350,189 +1219,85 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
               )}
             </div>
           ) : (
-            renderEmptyState('Upload an SRS to Generate & View Test Cases')
+            renderEmptyState('No Test Cases Generated Yet')
           ))}
 
         {/* ==================== TAB: TRACEABILITY ==================== */}
         {activeTab === 'traceability' &&
           (result ? (
-            <div className="glass-panel overflow-hidden">
-              <div className="p-4 border-b border-slate-800">
-                <h2 className="text-sm font-bold text-white">Requirement Traceability Matrix (RTM)</h2>
-                <p className="text-xs text-slate-400">
-                  Tracks every classified testable requirement to its mapped test cases and coverage status.
-                </p>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-slate-900/90 text-slate-300 font-mono text-[11px] border-b border-slate-800">
-                    <tr>
-                      <th className="py-3 px-3">Req ID</th>
-                      <th className="py-3 px-3">Category</th>
-                      <th className="py-3 px-3">Section</th>
-                      <th className="py-3 px-3 min-w-[260px]">Requirement</th>
-                      <th className="py-3 px-3 min-w-[180px]">Mapped Test Cases</th>
-                      <th className="py-3 px-3">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80">
-                    {rtmRows.map((row) => (
-                      <tr key={row.req_id} className="hover:bg-slate-900/50 align-top">
-                        <td className="py-3 px-3 font-mono font-bold text-cyan-400 whitespace-nowrap">{row.req_id}</td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-slate-800 text-slate-200">{row.category}</span>
-                        </td>
-                        <td className="py-3 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">{row.location}</td>
-                        <td className="py-3 px-3 text-slate-200">{row.requirement_text}</td>
-                        <td className="py-3 px-3 font-mono text-[11px] text-sky-300">{row.mapped_test_case_ids.join(', ') || 'None'}</td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${row.coverage_status === 'Covered' ? 'badge-glow-emerald' : 'badge-glow-amber'}`}>
-                            {row.coverage_status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : (
-            renderEmptyState('Upload an SRS to View the Traceability Matrix')
-          ))}
-
-        {/* ==================== TAB: QUALITY REVIEW ==================== */}
-        {activeTab === 'quality' &&
-          (result ? (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="glass-panel p-4 space-y-1">
-                  <div className="text-xs text-slate-400">Requirement Coverage</div>
-                  <div className="text-2xl font-extrabold text-emerald-400">{quality?.requirement_coverage_pct ?? 100}%</div>
-                  <div className="text-[11px] text-slate-500">
-                    {quality?.covered_requirements ?? 0} of {quality?.total_testable_requirements ?? 0} covered
+            <div className="space-y-5">
+              <div className="saas-card overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+                  <div>
+                    <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                      <GitBranch className="w-5 h-5 text-violet-600" />
+                      Requirement Traceability Matrix (RTM)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      End-to-end linkage between parsed SRS requirement IDs and generated QA test cases
+                    </p>
                   </div>
+                  <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    {rtmRows.length} Linked Requirements
+                  </span>
                 </div>
-                <div className="glass-panel p-4 space-y-1">
-                  <div className="text-xs text-slate-400">RAG Grounding Score</div>
-                  <div className="text-2xl font-extrabold text-cyan-400">{quality?.grounding_score_pct ?? 0}%</div>
-                  <div className="text-[11px] text-slate-500">Embedding cosine similarity</div>
-                </div>
-                <div className="glass-panel p-4 space-y-1">
-                  <div className="text-xs text-slate-400">Traceability Completeness</div>
-                  <div className="text-2xl font-extrabold text-sky-400">{quality?.traceability_completeness_pct ?? 100}%</div>
-                  <div className="text-[11px] text-slate-500">Linked to source requirements</div>
-                </div>
-                <div className="glass-panel p-4 space-y-1">
-                  <div className="text-xs text-slate-400">Duplicates Removed</div>
-                  <div className="text-2xl font-extrabold text-amber-400">{quality?.duplicates_removed ?? 0}</div>
-                  <div className="text-[11px] text-slate-500">Exact + semantic deduplication</div>
-                </div>
-              </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="glass-panel p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4" />
-                    Clarifications Needed ({result.insufficient_requirements.length})
-                  </h3>
-                  {result.insufficient_requirements.length === 0 ? (
-                    <p className="text-xs text-slate-400">All requirements contain clear acceptance criteria.</p>
-                  ) : (
-                    <div className="space-y-2 max-h-72 overflow-y-auto">
-                      {result.insufficient_requirements.map((item) => (
-                        <div key={item.req_id} className="p-3 rounded-xl bg-slate-950 border border-amber-800/40 text-xs space-y-1">
-                          <div className="font-mono text-amber-300 font-bold">{item.req_id} &bull; {item.source_reference}</div>
-                          <div className="text-slate-200">{item.requirement_text}</div>
-                          <div className="text-amber-400 text-[11px]">{item.reason}</div>
-                        </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+                      <tr>
+                        <th className="p-3">Requirement ID</th>
+                        <th className="p-3">Category</th>
+                        <th className="p-3">Requirement Summary</th>
+                        <th className="p-3">Mapped Test Cases</th>
+                        <th className="p-3">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {rtmRows.map((row) => (
+                        <tr key={row.req_id} className="hover:bg-slate-50">
+                          <td className="p-3 font-mono font-bold text-indigo-800 whitespace-nowrap">
+                            {row.req_id}
+                          </td>
+                          <td className="p-3 whitespace-nowrap text-slate-600">{row.category}</td>
+                          <td className="p-3 text-slate-800">{row.requirement_text}</td>
+                          <td className="p-3 font-mono text-violet-700">
+                            {row.mapped_test_case_ids.join(', ') || 'None'}
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                row.coverage_status === 'Covered'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {row.coverage_status}
+                            </span>
+                          </td>
+                        </tr>
                       ))}
-                    </div>
-                  )}
+                    </tbody>
+                  </table>
                 </div>
+              </div>
 
-                <div className="glass-panel p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                    <ShieldAlert className="w-4 h-4 text-cyan-400" />
-                    Out of Scope &amp; Non-Testable ({oosItems.length})
+              {oosItems.length > 0 && (
+                <div className="saas-card p-6 space-y-3">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    Out of Scope &amp; Non-Testable Sections ({oosItems.length})
                   </h3>
-                  {oosItems.length === 0 ? (
-                    <p className="text-xs text-slate-400">No out-of-scope items found.</p>
-                  ) : (
-                    <div className="space-y-2 max-h-72 overflow-y-auto">
-                      {oosItems.map((item) => (
-                        <div key={item.item_id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
-                          <div className="font-mono text-cyan-300 font-bold">{item.item_id} &bull; {item.classification}</div>
-                          <div className="text-slate-200">{item.text}</div>
-                          <div className="text-slate-400 text-[11px]">{item.reason}</div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          ) : (
-            renderEmptyState('Upload an SRS to View Quality Evaluation & Clarifications')
-          ))}
-
-        {/* ==================== TAB: REPORTS ==================== */}
-        {activeTab === 'reports' &&
-          (result ? (
-            <div className="space-y-4">
-              <div className="glass-panel p-6 space-y-4">
-                <div>
-                  <h2 className="text-base font-bold text-white">Export Test Reports</h2>
-                  <p className="text-xs text-slate-400">
-                    Excel export includes all 5 sheets: <strong>Generated Test Cases</strong>, <strong>Summary &amp; Coverage</strong>, <strong>Clarifications Needed</strong>, <strong>Requirement Traceability Matrix</strong>, and <strong>Out of Scope &amp; Non-Testable</strong>.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap gap-3">
-                  <a
-                    href={api.ragExportUrl(result.doc_id, 'xlsx')}
-                    download
-                    className="btn-success text-xs py-2.5 px-5"
-                  >
-                    <FileSpreadsheet className="w-4 h-4" />
-                    Download 5-Sheet Excel (.xlsx)
-                  </a>
-                  <a
-                    href={api.ragExportUrl(result.doc_id, 'csv')}
-                    download
-                    className="btn-secondary text-xs py-2.5 px-5"
-                  >
-                    <Download className="w-4 h-4" />
-                    Download CSV (.csv)
-                  </a>
-                  <a
-                    href={api.ragExportUrl(result.doc_id, 'json')}
-                    download
-                    className="btn-secondary text-xs py-2.5 px-5"
-                  >
-                    <Download className="w-4 h-4" />
-                    Download Full JSON
-                  </a>
-                </div>
-              </div>
-
-              {recentRuns.length > 0 && (
-                <div className="glass-panel p-5 space-y-3">
-                  <h3 className="text-sm font-bold text-white">Download Past Session Reports</h3>
-                  <div className="divide-y divide-slate-800/80 text-xs">
-                    {recentRuns.map((run) => (
-                      <div key={run.doc_id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                          <span className="font-semibold text-white">{run.filename}</span>
-                          <span className="ml-2 font-mono text-slate-400">{run.total_test_cases} test cases</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <a href={api.ragExportUrl(run.doc_id, 'xlsx')} download className="btn-secondary text-xs py-1 px-2.5">
-                            Excel
-                          </a>
-                          <a href={api.ragExportUrl(run.doc_id, 'csv')} download className="btn-secondary text-xs py-1 px-2.5">
-                            CSV
-                          </a>
-                        </div>
+                  <div className="space-y-2">
+                    {oosItems.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-800">{item.text}</span>
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 shrink-0">
+                          {item.reason}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -1540,91 +1305,405 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
               )}
             </div>
           ) : (
-            renderEmptyState('Upload an SRS to Export Excel & CSV Reports')
+            renderEmptyState('Upload an SRS to Build the Traceability Matrix')
           ))}
+
+        {/* ==================== TAB: QUALITY REVIEW ==================== */}
+        {activeTab === 'quality' &&
+          (result ? (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                <div className="saas-card p-6 space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Requirement Coverage
+                  </div>
+                  <div className="text-3xl font-extrabold text-emerald-700">
+                    {quality?.requirement_coverage_pct ?? 100}%
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 rounded-full"
+                      style={{ width: `${quality?.requirement_coverage_pct ?? 100}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Testable requirements mapped to at least one automated or manual test case.
+                  </p>
+                </div>
+
+                <div className="saas-card p-6 space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    RAG Grounding Fidelity
+                  </div>
+                  <div className="text-3xl font-extrabold text-violet-700">
+                    {quality?.grounding_score_pct ?? 100}%
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div
+                      className="h-full bg-violet-600 rounded-full"
+                      style={{ width: `${quality?.grounding_score_pct ?? 100}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Zero fabricated assertions; every step references retrieved SRS chunks.
+                  </p>
+                </div>
+
+                <div className="saas-card p-6 space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Clarification &amp; Hygiene
+                  </div>
+                  <div className="text-3xl font-extrabold text-amber-700">
+                    {result.summary.insufficient_info_count}
+                  </div>
+                  <p className="text-xs text-slate-600 font-medium">
+                    Ambiguous specs flagged &middot; {duplicateRemovedTotal} duplicate statements deduplicated
+                  </p>
+                </div>
+              </div>
+
+              <div className="saas-card p-6 space-y-4">
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <BarChart3 className="w-4 h-4 text-violet-600" />
+                  Test Type Distribution Breakdown
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {Object.entries(result.summary.test_cases_by_category).map(([cat, cnt]) => (
+                    <div
+                      key={cat}
+                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between"
+                    >
+                      <span className="text-xs font-semibold text-slate-700">{cat}</span>
+                      <span className="text-lg font-extrabold text-[#0f172a]">{cnt}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            renderEmptyState('Upload an SRS to Inspect Quality Metrics')
+          ))}
+
+        {/* ==================== TAB: REPORTS ==================== */}
+        {activeTab === 'reports' && (
+          <div className="space-y-6">
+            {result ? (
+              <div className="saas-card p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+                  <div>
+                    <h2 className="text-lg font-extrabold text-slate-900">
+                      Enterprise QA Export Center
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Download complete multi-sheet Excel QA workbook or machine-readable CSV / JSON artifacts for{' '}
+                      <strong className="text-slate-800">{result.filename}</strong>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={api.ragExportUrl(result.doc_id, 'xlsx')}
+                      className="btn-royal px-4 py-2.5 text-xs sm:text-sm"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>Download 5-Sheet Excel (.xlsx)</span>
+                    </a>
+                    <a
+                      href={api.ragExportUrl(result.doc_id, 'csv')}
+                      className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Download className="w-4 h-4" /> CSV
+                    </a>
+                    <a
+                      href={api.ragExportUrl(result.doc_id, 'json')}
+                      className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
+                    >
+                      JSON
+                    </a>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {[
+                    {
+                      sheet: 'Sheet 1: Generated Test Cases',
+                      desc: 'Complete steps, preconditions, test data, expected results, types, priorities, and Req IDs.',
+                    },
+                    {
+                      sheet: 'Sheet 2: Summary & Coverage',
+                      desc: 'Executive KPI totals, cleaning metrics, and test type distribution.',
+                    },
+                    {
+                      sheet: 'Sheet 3: Clarifications Needed',
+                      desc: 'Flagged vague or incomplete requirements needing stakeholder input.',
+                    },
+                    {
+                      sheet: 'Sheet 4: Requirement Traceability Matrix',
+                      desc: 'Bidirectional Req ID to Test Case ID coverage map.',
+                    },
+                    {
+                      sheet: 'Sheet 5: Out of Scope & Non-Testable',
+                      desc: 'Excluded features and descriptive headers separated cleanly.',
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.sheet}
+                      className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1"
+                    >
+                      <div className="text-xs font-bold text-[#0f172a]">{item.sheet}</div>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">{item.desc}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              renderEmptyState('Generate Test Cases to Unlock Excel & Report Exports')
+            )}
+
+            {/* Saved History Runs */}
+            <div className="saas-card p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <History className="w-4 h-4 text-violet-600" />
+                  Saved SRS Runs History ({recentRuns.length})
+                </h3>
+              </div>
+              {recentRuns.length === 0 ? (
+                <p className="text-xs text-slate-500">No historical sessions saved yet.</p>
+              ) : (
+                <div className="divide-y divide-slate-200">
+                  {recentRuns.map((run) => (
+                    <div
+                      key={run.doc_id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <span className="font-bold text-slate-900">{run.filename}</span>
+                        <span className="ml-2 text-slate-500">
+                          {run.total_requirements} requirements &middot; {run.total_test_cases} test
+                          cases &middot; {run.coverage_pct}% coverage
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={api.ragExportUrl(run.doc_id, 'xlsx')}
+                          className="px-3 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-semibold"
+                        >
+                          Excel
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedRun(run.doc_id, 'testcases')}
+                          className="px-3 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white font-semibold"
+                        >
+                          Load Session
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* ==================== TAB: SETTINGS ==================== */}
         {activeTab === 'settings' && (
-          <div className="space-y-4 max-w-3xl">
-            <div className="glass-panel p-5 space-y-3">
-              <h2 className="text-base font-bold text-white">RAG Engine &amp; Environment Status</h2>
-              <p className="text-xs text-slate-300">
-                {settings?.provider_message || 'Using Built-in Deterministic + SentenceTransformers FAISS RAG Engine'}
-              </p>
-              <p className="text-[11px] font-mono text-slate-400">
-                Security Note: API keys are stored only in server environment variables and never exposed in frontend JavaScript.
+          <div className="saas-card p-6 max-w-2xl space-y-5">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900">
+                Engine &amp; Environment Configuration
+              </h2>
+              <p className="text-xs text-slate-500">
+                API keys are managed strictly in backend environment variables (e.g., Render Env Vars) and are never exposed in browser JavaScript.
               </p>
             </div>
 
             {settingsMsg && (
-              <div className="p-3 rounded-lg bg-emerald-950/60 border border-emerald-700/60 text-xs font-mono text-emerald-300">
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-800">
                 {settingsMsg}
               </div>
             )}
 
-            <form onSubmit={handleSaveSettings} className="glass-panel p-5 space-y-3">
-              <h3 className="text-sm font-bold text-white">Optional Runtime Overrides</h3>
+            <form onSubmit={handleSaveSettings} className="space-y-4">
               <div>
-                <label className="text-xs font-mono text-slate-300 block mb-1">GEMINI_API_KEY (Optional)</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  Pytest Execution Timeout (seconds)
+                </label>
+                <input
+                  type="number"
+                  min={5}
+                  max={300}
+                  value={timeoutSec}
+                  onChange={(e) => setTimeoutSec(Number(e.target.value))}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-900 focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  GEMINI_API_KEY (Optional Server Secret)
+                </label>
                 <input
                   type="password"
                   value={geminiKey}
                   onChange={(e) => setGeminiKey(e.target.value)}
-                  placeholder={settings?.has_gemini ? 'Configured on server' : 'Leave blank for built-in RAG engine'}
-                  className="w-full p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:border-cyan-500 focus:outline-none font-mono"
+                  placeholder={
+                    settings?.has_gemini
+                      ? 'Configured securely on server'
+                      : 'Leave blank for built-in offline RAG engine'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-900 focus:border-violet-500 focus:outline-none font-mono"
                 />
               </div>
+
               <div>
-                <label className="text-xs font-mono text-slate-300 block mb-1">OPENAI_API_KEY (Optional)</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">
+                  OPENAI_API_KEY (Optional Server Secret)
+                </label>
                 <input
                   type="password"
                   value={openaiKey}
                   onChange={(e) => setOpenaiKey(e.target.value)}
-                  placeholder={settings?.has_openai ? 'Configured on server' : 'Leave blank for built-in RAG engine'}
-                  className="w-full p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-white focus:border-cyan-500 focus:outline-none font-mono"
+                  placeholder={
+                    settings?.has_openai
+                      ? 'Configured securely on server'
+                      : 'Leave blank for built-in offline RAG engine'
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-900 focus:border-violet-500 focus:outline-none font-mono"
                 />
               </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                <button type="submit" className="btn-primary text-xs py-2 px-5">
-                  Save Settings
+                <button type="submit" className="btn-royal px-5 py-2.5 text-xs sm:text-sm">
+                  Save Configuration
                 </button>
                 {onOpenCodeTools && (
-                  <button type="button" onClick={onOpenCodeTools} className="btn-secondary text-xs py-2 px-4">
-                    <Wrench className="w-3.5 h-3.5 text-cyan-400" />
-                    Open Pytest Sandbox &amp; Code Patch Tools
+                  <button
+                    type="button"
+                    onClick={onOpenCodeTools}
+                    className="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold inline-flex items-center gap-2"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-violet-700" />
+                    Open Code &amp; Pytest Sandbox
                   </button>
                 )}
               </div>
             </form>
           </div>
         )}
+
+        {/* ==================== TAB: HELP & SUPPORT ==================== */}
+        {activeTab === 'help' && (
+          <div className="space-y-6">
+            <div className="saas-card p-6 bg-gradient-to-r from-[#0f172a] via-indigo-950 to-violet-950 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-violet-300">
+                  <HelpCircle className="w-4 h-4" />
+                  Enterprise Support &amp; Documentation
+                </div>
+                <h2 className="text-xl font-extrabold">
+                  Getting Started with RAG TestCase Studio
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-300">
+                  Follow our 4-step workflow to turn any SRS specification into traceable, audit-ready QA test suites.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('home')}
+                className="px-4 py-2.5 rounded-xl bg-white text-slate-900 font-bold text-xs shadow-sm hover:bg-slate-100 shrink-0"
+              >
+                Return to Home Workspace
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {[
+                {
+                  icon: <Layers className="w-4 h-4 text-violet-700" />,
+                  q: 'Which SRS file formats are supported?',
+                  a: 'Upload PDF (including scanned OCR PDFs), DOCX, DOC, TXT, CSV, or XLSX files. Noise headers, blank rows, and exact/semantic duplicates are removed automatically.',
+                },
+                {
+                  icon: <Database className="w-4 h-4 text-violet-700" />,
+                  q: 'How does RAG ensure test cases never hallucinate?',
+                  a: 'Every requirement is embedded with MiniLM and indexed in FAISS. Generated test cases only assert behavior present in retrieved SRS chunks and flag incomplete rules under Clarifications Needed.',
+                },
+                {
+                  icon: <FileSpreadsheet className="w-4 h-4 text-violet-700" />,
+                  q: 'What sheets are inside the exported Excel workbook?',
+                  a: '5 structured sheets: Generated Test Cases, Summary & Coverage, Clarifications Needed, Requirement Traceability Matrix, and Out of Scope & Non-Testable.',
+                },
+                {
+                  icon: <ShieldCheck className="w-4 h-4 text-violet-700" />,
+                  q: 'Are API keys safe in production deployments?',
+                  a: 'Yes. Optional GEMINI_API_KEY and OPENAI_API_KEY values stay exclusively on the Render backend environment and are never bundled into frontend JavaScript.',
+                },
+              ].map((faq) => (
+                <div key={faq.q} className="saas-card p-5 space-y-2">
+                  <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
+                    {faq.icon}
+                    <span>{faq.q}</span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">{faq.a}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Traceability Modal */}
+      {/* Clean Enterprise Footer */}
+      <footer className="mt-auto border-t border-slate-200 bg-white px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+        <div className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+          <span className="font-semibold text-slate-700">System Status: All Systems Operational</span>
+          <span className="hidden sm:inline text-slate-400">
+            &middot; Vector DB &amp; Excel Exporter Online
+          </span>
+        </div>
+        <div className="flex items-center gap-4">
+          <span className="font-mono text-slate-600">RAG TestCase Studio v2.4.0</span>
+          <span className="hidden md:inline text-slate-400">TestPilot AI Enterprise</span>
+        </div>
+      </footer>
+
+      {/* Traceability Details Modal */}
       {inspectedCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="glass-panel w-full max-w-2xl p-6 space-y-4 border border-slate-700">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl w-full max-w-2xl p-6 space-y-4 border border-slate-200 shadow-2xl">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3 gap-3">
               <div>
-                <span className="text-xs font-mono text-cyan-400 font-bold">
+                <span className="text-xs font-mono text-violet-700 font-bold">
                   {inspectedCase.test_case_id} &bull; {inspectedCase.test_type}
                 </span>
-                <h3 className="text-base font-bold text-white">{inspectedCase.test_scenario}</h3>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                  {inspectedCase.test_scenario}
+                </h3>
               </div>
-              <button onClick={() => setInspectedCase(null)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                onClick={() => setInspectedCase(null)}
+                className="text-slate-400 hover:text-slate-700 p-1"
+                aria-label="Close traceability modal"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
               <div>
-                <span className="font-mono text-slate-400 block mb-1">Requirement Reference:</span>
-                <div className="p-2.5 rounded bg-slate-950 border border-slate-800 font-mono text-cyan-300">
+                <span className="font-semibold text-slate-500 block mb-1">
+                  Linked Requirement ID
+                </span>
+                <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 font-mono font-bold text-indigo-900">
                   {inspectedCase.requirement_id}
                 </div>
               </div>
               <div>
-                <span className="font-mono text-slate-400 block mb-1">Retrieved Source Context:</span>
-                <div className="p-3 rounded bg-slate-950 border border-slate-800 font-mono text-slate-200 whitespace-pre-wrap">
+                <span className="font-semibold text-slate-500 block mb-1">
+                  Retrieved SRS Source Context
+                </span>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 font-mono text-slate-800 whitespace-pre-wrap leading-relaxed">
                   {inspectedCase.source_traceability}
                 </div>
               </div>
