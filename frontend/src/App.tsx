@@ -126,18 +126,21 @@ export const App: React.FC = () => {
         onToggleSidebar={() => setShowSidebar((v) => !v)}
       />
 
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
         {/* Sidebar (shown when user clicks "All Tools") */}
         {showSidebar && (
           <Sidebar
             currentTab={currentTab}
-            onSelectTab={(tab) => setCurrentTab(tab)}
+            onSelectTab={(tab) => {
+              setCurrentTab(tab);
+              if (window.innerWidth < 768) setShowSidebar(false);
+            }}
             failedCount={activeFailuresCount}
           />
         )}
 
         {/* Main Content Area */}
-        <main className="flex-1 overflow-y-auto p-6 md:p-8 bg-gradient-to-br from-slate-950 via-slate-900/40 to-slate-950">
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 md:p-8 bg-gradient-to-br from-slate-950 via-slate-900/40 to-slate-950">
           <div className="max-w-7xl mx-auto">
             {currentTab === 'dashboard' && (
               <Dashboard

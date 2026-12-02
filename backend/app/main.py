@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import JSONResponse, Response, PlainTextResponse, FileResponse
 
-from backend.app.config import settings, PROJECTS_DIR, DATA_DIR, ROOT_DIR
+from backend.app.config import settings, PROJECTS_DIR, DATA_DIR, ROOT_DIR, RAG_RUNS_DIR, logger
 from backend.app.database import get_db, init_db
 from backend.app.schemas import (
     ProjectCreate, ProjectResponse,
@@ -1077,19 +1077,54 @@ def export_test_report(project_id: str, export_format: str):
 
 # --- Automatic RAG Document -> Test Case Pipeline Endpoints ---
 
-RAG_RUNS_DIR = DATA_DIR / "rag_runs"
-RAG_RUNS_DIR.mkdir(parents=True, exist_ok=True)
 _rag_results_cache: Dict[str, Dict[str, Any]] = {}
 
 
 def _save_rag_bundle(doc_id: str, bundle: Dict[str, Any]) -> None:
     _rag_results_cache[doc_id] = bundle
-    (RAG_RUNS_DIR / f"{doc_id}.json").write_text(json.dumps(bundle, indent=2), encoding="utf-8")
+    bundle_text = json.dumps(bundle, indent=2)
+    (RAG_RUNS_DIR / f"{doc_id}.json").write_text(bundle_text, encoding="utf-8")
+
+    summary = bundle.get("summary", {})
+    quality = summary.get("quality_evaluation", {})
+    now = get_utc_now_str()
+    with get_db() as conn:
+        conn.execute(
+            """INSERT INTO rag_runs (
+                doc_id, filename, format, total_requirements, total_test_cases,
+                coverage_pct, grounding_score_pct, bundle_json, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(doc_id) DO UPDATE SET
+                total_requirements = excluded.total_requirements,
+                total_test_cases = excluded.total_test_cases,
+                coverage_pct = excluded.coverage_pct,
+                grounding_score_pct = excluded.grounding_score_pct,
+                bundle_json = excluded.bundle_json""",
+            (
+                doc_id,
+                bundle.get("filename", "unknown"),
+                bundle.get("format", "txt"),
+                int(summary.get("total_requirements_identified", 0)),
+                int(summary.get("total_test_cases_generated", 0)),
+                float(quality.get("requirement_coverage_pct", 0.0)),
+                float(quality.get("grounding_score_pct", 0.0)),
+                bundle_text,
+                now,
+            ),
+        )
 
 
 def _load_rag_bundle(doc_id: str) -> Dict[str, Any]:
     if doc_id in _rag_results_cache:
         return _rag_results_cache[doc_id]
+
+    with get_db() as conn:
+        row = conn.execute("SELECT bundle_json FROM rag_runs WHERE doc_id = ?", (doc_id,)).fetchone()
+        if row:
+            bundle = json.loads(row["bundle_json"])
+            _rag_results_cache[doc_id] = bundle
+            return bundle
+
     file_path = RAG_RUNS_DIR / f"{doc_id}.json"
     if not file_path.exists():
         raise HTTPException(status_code=404, detail=f"RAG session '{doc_id}' not found.")
@@ -1115,6 +1150,7 @@ async def rag_generate_from_document(
     if len(raw_bytes) > settings.max_upload_size_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file exceeds 25MB limit.")
 
+    logger.info("Starting RAG pipeline for uploaded SRS file '%s' (%d bytes)", file.filename, len(raw_bytes))
     try:
         bundle = rag_pipeline.process_and_generate(
             filename=file.filename,
@@ -1122,14 +1158,29 @@ async def rag_generate_from_document(
             target_count=target_count,
         )
     except DocumentParseError as parse_err:
+        logger.warning("Document parse error for '%s': %s", file.filename, parse_err)
         raise HTTPException(status_code=400, detail=str(parse_err))
     except ValueError as val_err:
+        logger.warning("Validation error for '%s': %s", file.filename, val_err)
         raise HTTPException(status_code=400, detail=str(val_err))
     except Exception as exc:
+        logger.exception("Unexpected RAG pipeline failure for '%s'", file.filename)
         raise HTTPException(status_code=500, detail=f"RAG pipeline processing error: {exc}")
 
     _save_rag_bundle(bundle["doc_id"], bundle)
     return bundle
+
+
+@app.get("/api/rag/runs")
+def list_rag_runs():
+    """Lists recent persisted RAG TestCase Studio runs from SQLite."""
+    with get_db() as conn:
+        rows = conn.execute(
+            """SELECT doc_id, filename, format, total_requirements, total_test_cases,
+                      coverage_pct, grounding_score_pct, created_at
+               FROM rag_runs ORDER BY created_at DESC LIMIT 20"""
+        ).fetchall()
+        return [dict(r) for r in rows]
 
 
 @app.get("/api/rag/runs/{doc_id}")

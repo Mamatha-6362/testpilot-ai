@@ -9,7 +9,8 @@ import {
   Patch,
   EvaluationMetric,
   AppSettings,
-  RagPipelineResult
+  RagPipelineResult,
+  RagRunSummaryItem
 } from '../types';
 
 const API_BASE = '/api';
@@ -263,6 +264,8 @@ export const api = {
   },
   ragExportUrl: (docId: string, format: 'xlsx' | 'csv' | 'json') =>
     `${API_BASE}/rag/export/${docId}/${format}`,
+  getRagRuns: () => request<RagRunSummaryItem[]>('/rag/runs'),
+  getRagRun: (docId: string) => request<RagPipelineResult>(`/rag/runs/${docId}`),
   adjustRagRun: (
     docId: string,
     payload: { action?: 'increase' | 'decrease'; delta?: number; command?: string }

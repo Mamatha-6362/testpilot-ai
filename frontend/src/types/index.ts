@@ -156,6 +156,49 @@ export interface RagInsufficientRequirement {
   reason: string;
 }
 
+export interface RagOutOfScopeItem {
+  item_id: string;
+  classification: string;
+  source_file: string;
+  location: string;
+  text: string;
+  reason: string;
+}
+
+export interface RagTraceabilityRow {
+  req_id: string;
+  category: string;
+  location: string;
+  requirement_text: string;
+  importance_score: number;
+  mapped_test_case_ids: string[];
+  test_count: number;
+  test_types_covered: string[];
+  coverage_status: string;
+}
+
+export interface RagQualityEvaluation {
+  requirement_coverage_pct: number;
+  covered_requirements: number;
+  total_testable_requirements: number;
+  traceability_completeness_pct: number;
+  grounding_score_pct: number;
+  duplicates_removed: number;
+  out_of_scope_excluded_count: number;
+  requirement_categories: Record<string, number>;
+}
+
+export interface RagRunSummaryItem {
+  doc_id: string;
+  filename: string;
+  format: string;
+  total_requirements: number;
+  total_test_cases: number;
+  coverage_pct: number;
+  grounding_score_pct: number;
+  created_at: string;
+}
+
 export interface RagPipelineResult {
   doc_id: string;
   filename: string;
@@ -169,6 +212,7 @@ export interface RagPipelineResult {
     total_test_cases_generated: number;
     test_cases_by_category: Record<string, number>;
     insufficient_info_count: number;
+    out_of_scope_and_non_testable_count?: number;
     cleaning_stats: {
       raw_lines: number;
       noise_removed: number;
@@ -176,11 +220,15 @@ export interface RagPipelineResult {
       exact_duplicates_removed: number;
       semantic_duplicates_removed: number;
       irrelevant_filtered: number;
+      out_of_scope_count?: number;
+      non_testable_count?: number;
     };
+    quality_evaluation?: RagQualityEvaluation;
   };
   cleaning_logs: string[];
   requirements: Array<{
     req_id: string;
+    category?: string;
     source_file: string;
     location: string;
     clean_text: string;
@@ -192,6 +240,8 @@ export interface RagPipelineResult {
     ambiguity_reason: string;
   }>;
   insufficient_requirements: RagInsufficientRequirement[];
+  out_of_scope_and_non_testable?: RagOutOfScopeItem[];
+  traceability_matrix?: RagTraceabilityRow[];
   test_cases: RagGeneratedTestCase[];
   extracted_text: string;
 }

@@ -156,4 +156,16 @@ def init_db():
             value TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS rag_runs (
+            doc_id TEXT PRIMARY KEY,
+            filename TEXT NOT NULL,
+            format TEXT NOT NULL,
+            total_requirements INTEGER DEFAULT 0,
+            total_test_cases INTEGER DEFAULT 0,
+            coverage_pct REAL DEFAULT 0.0,
+            grounding_score_pct REAL DEFAULT 0.0,
+            bundle_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
         """)

@@ -30,7 +30,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, faile
   const navItems: { id: TabType; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'projects', label: 'Projects & Files', icon: <FolderCode className="w-4 h-4" /> },
-    { id: 'generate', label: 'Generate Tests', icon: <FileCode2 className="w-4 h-4" /> },
+    { id: 'generate', label: 'RAG TestCase Studio', icon: <FileCode2 className="w-4 h-4" /> },
     { id: 'runs', label: 'Test Execution', icon: <PlaySquare className="w-4 h-4" /> },
     {
       id: 'failures',
@@ -44,7 +44,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab, faile
   ];
 
   return (
-    <aside className="w-64 border-r border-slate-800/80 bg-slate-950/60 p-4 flex flex-col justify-between shrink-0">
+    <aside className="w-full md:w-64 border-b md:border-b-0 md:border-r border-slate-800/80 bg-slate-950/90 md:bg-slate-950/60 p-4 flex flex-col justify-between shrink-0">
       <div className="space-y-1">
         <div className="text-[11px] font-mono uppercase tracking-wider text-slate-500 px-3 py-2">
           Navigation

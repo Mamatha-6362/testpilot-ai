@@ -400,7 +400,7 @@ def test_data_cleaner_and_faiss_rag_pipeline_with_exports():
     for tc in bundle["test_cases"]:
         assert required_keys.issubset(tc.keys())
 
-    # Test Excel (.xlsx) download
+    # Test Excel (.xlsx) download — verify ALL 5 required sheets
     doc_id = bundle["doc_id"]
     res_xlsx = client.get(f"/api/rag/export/{doc_id}/xlsx")
     assert res_xlsx.status_code == 200
@@ -408,6 +408,13 @@ def test_data_cleaner_and_faiss_rag_pipeline_with_exports():
     assert "Generated Test Cases" in wb.sheetnames
     assert "Summary & Coverage" in wb.sheetnames
     assert "Clarifications Needed" in wb.sheetnames
+    assert "Requirement Traceability Matrix" in wb.sheetnames
+    assert "Out of Scope & Non-Testable" in wb.sheetnames
+
+    # Verify SQLite persistence list endpoint
+    res_runs = client.get("/api/rag/runs")
+    assert res_runs.status_code == 200
+    assert any(r["doc_id"] == doc_id for r in res_runs.json())
 
     # Test CSV download
     res_csv = client.get(f"/api/rag/export/{doc_id}/csv")
@@ -431,6 +438,65 @@ def test_data_cleaner_and_faiss_rag_pipeline_with_exports():
     )
     assert res_rag_cmd.status_code == 200
     assert len(res_rag_cmd.json()["test_cases"]) == initial_len + 2
+
+
+def test_shopping_website_srs_end_to_end():
+    import openpyxl
+
+    srs_path = Path(r"C:\Users\ediga\OneDrive\Desktop\Shopping_Website_Requirements_Document.docx")
+    if not srs_path.exists():
+        pytest.skip("Shopping_Website_Requirements_Document.docx not found on Desktop")
+
+    raw_bytes = srs_path.read_bytes()
+    res = client.post(
+        "/api/rag/generate",
+        files={
+            "file": (
+                "Shopping_Website_Requirements_Document.docx",
+                raw_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert res.status_code == 200
+    bundle = res.json()
+
+    # Verify requirements & test cases grounded in Shopping Website SRS
+    assert bundle["summary"]["total_requirements_identified"] >= 20
+    assert bundle["summary"]["total_test_cases_generated"] >= 30
+    assert len(bundle["traceability_matrix"]) == bundle["summary"]["total_requirements_identified"]
+
+    # Out of Scope items from Section 10 must be excluded from test generation and placed in OOS list
+    oos = bundle["out_of_scope_and_non_testable"]
+    oos_texts = " ".join(item["text"].lower() for item in oos)
+    assert "multi-vendor" in oos_texts
+    assert "loyalty points" in oos_texts
+
+    tc_scenarios = " ".join(tc["test_scenario"].lower() for tc in bundle["test_cases"])
+    assert "multi-vendor" not in tc_scenarios
+    assert "cart" in tc_scenarios or "wishlist" in tc_scenarios or "payment" in tc_scenarios
+
+    # Quality evaluation metrics must be populated
+    q_eval = bundle["summary"]["quality_evaluation"]
+    assert q_eval["requirement_coverage_pct"] >= 90.0
+    assert q_eval["traceability_completeness_pct"] == 100.0
+    assert q_eval["grounding_score_pct"] > 0.0
+
+    # Verify 5-sheet Excel export
+    doc_id = bundle["doc_id"]
+    res_xlsx = client.get(f"/api/rag/export/{doc_id}/xlsx")
+    assert res_xlsx.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(res_xlsx.content))
+    assert wb.sheetnames == [
+        "Generated Test Cases",
+        "Summary & Coverage",
+        "Clarifications Needed",
+        "Requirement Traceability Matrix",
+        "Out of Scope & Non-Testable",
+    ]
+    assert wb["Generated Test Cases"].max_row > 30
+    assert wb["Requirement Traceability Matrix"].max_row > 20
+    assert wb["Out of Scope & Non-Testable"].max_row > 5
 
     # Test invalid file rejected with clean HTTP 400
     res_bad = client.post(

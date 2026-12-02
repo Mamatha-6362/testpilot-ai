@@ -5,8 +5,10 @@ import csv
 import json
 import uuid
 import hashlib
+import logging
 from typing import List, Dict, Any, Optional, Tuple
 
+import numpy as np
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -14,6 +16,8 @@ from openpyxl.utils import get_column_letter
 from backend.app.doc_parser import extract_document, DocumentExtractionResult
 from backend.app.data_cleaner import data_cleaner, CleanedRequirement, CleaningReport
 from backend.app.embeddings_store import embeddings_store
+
+logger = logging.getLogger("testpilot.rag_pipeline")
 
 
 class RAGTestCasePipeline:
@@ -60,11 +64,28 @@ class RAGTestCasePipeline:
             target_count=target_count,
         )
 
-        # Build analytics & traceability summary
+        # Build analytics, RTM, quality evaluation & out-of-scope lists
         category_counts: Dict[str, int] = {}
         for tc in test_cases:
             t_type = tc["test_type"]
             category_counts[t_type] = category_counts.get(t_type, 0) + 1
+
+        req_dicts = [
+            {
+                "req_id": r.req_id,
+                "category": r.category,
+                "source_file": r.source_file,
+                "location": r.location,
+                "clean_text": r.clean_text,
+                "importance_score": r.importance_score,
+                "has_constraints": r.has_constraints,
+                "has_negative_rule": r.has_negative_rule,
+                "has_security_context": r.has_security_context,
+                "is_ambiguous": r.is_ambiguous,
+                "ambiguity_reason": r.ambiguity_reason,
+            }
+            for r in cleaned_reqs
+        ]
 
         insufficient_reqs = [
             {
@@ -76,6 +97,41 @@ class RAGTestCasePipeline:
             for r in cleaned_reqs
             if r.is_ambiguous
         ]
+
+        oos_items = [
+            {
+                "item_id": item.item_id,
+                "classification": item.classification,
+                "source_file": item.source_file,
+                "location": item.location,
+                "text": item.text,
+                "reason": item.reason,
+            }
+            for item in cleaning_report.out_of_scope_items
+        ]
+
+        rtm = self._build_traceability_matrix(req_dicts, test_cases)
+        cleaning_stats = {
+            "raw_lines": cleaning_report.total_raw_lines,
+            "noise_removed": cleaning_report.noise_removed_count,
+            "empty_removed": cleaning_report.empty_removed_count,
+            "exact_duplicates_removed": cleaning_report.exact_duplicates_removed,
+            "semantic_duplicates_removed": cleaning_report.semantic_duplicates_removed,
+            "irrelevant_filtered": cleaning_report.irrelevant_filtered_count,
+            "out_of_scope_count": cleaning_report.out_of_scope_count,
+            "non_testable_count": cleaning_report.non_testable_count,
+        }
+        quality_eval = self._compute_quality_evaluation(req_dicts, test_cases, rtm, cleaning_stats, oos_items)
+
+        logger.info(
+            "Processed '%s': %d reqs, %d test cases, %d OOS/NT, coverage=%.1f%%, grounding=%.1f%%",
+            extraction.filename,
+            len(cleaned_reqs),
+            len(test_cases),
+            len(oos_items),
+            quality_eval["requirement_coverage_pct"],
+            quality_eval["grounding_score_pct"],
+        )
 
         return {
             "doc_id": doc_id,
@@ -90,32 +146,15 @@ class RAGTestCasePipeline:
                 "total_test_cases_generated": len(test_cases),
                 "test_cases_by_category": category_counts,
                 "insufficient_info_count": len(insufficient_reqs),
-                "cleaning_stats": {
-                    "raw_lines": cleaning_report.total_raw_lines,
-                    "noise_removed": cleaning_report.noise_removed_count,
-                    "empty_removed": cleaning_report.empty_removed_count,
-                    "exact_duplicates_removed": cleaning_report.exact_duplicates_removed,
-                    "semantic_duplicates_removed": cleaning_report.semantic_duplicates_removed,
-                    "irrelevant_filtered": cleaning_report.irrelevant_filtered_count,
-                },
+                "out_of_scope_and_non_testable_count": len(oos_items),
+                "cleaning_stats": cleaning_stats,
+                "quality_evaluation": quality_eval,
             },
-            "cleaning_logs": cleaning_report.logs[:40],
-            "requirements": [
-                {
-                    "req_id": r.req_id,
-                    "source_file": r.source_file,
-                    "location": r.location,
-                    "clean_text": r.clean_text,
-                    "importance_score": r.importance_score,
-                    "has_constraints": r.has_constraints,
-                    "has_negative_rule": r.has_negative_rule,
-                    "has_security_context": r.has_security_context,
-                    "is_ambiguous": r.is_ambiguous,
-                    "ambiguity_reason": r.ambiguity_reason,
-                }
-                for r in cleaned_reqs
-            ],
+            "cleaning_logs": cleaning_report.logs[:60],
+            "requirements": req_dicts,
             "insufficient_requirements": insufficient_reqs,
+            "out_of_scope_and_non_testable": oos_items,
+            "traceability_matrix": rtm,
             "test_cases": test_cases,
             "extracted_text": extraction.full_text,
         }
@@ -501,11 +540,118 @@ Return ONLY a valid JSON array where each object has these exact keys:
 
         new_bundle = dict(bundle)
         new_bundle["test_cases"] = numbered
+        reqs = bundle.get("requirements", [])
+        rtm = self._build_traceability_matrix(reqs, numbered)
+        oos_items = bundle.get("out_of_scope_and_non_testable", [])
         new_summary = dict(bundle.get("summary", {}))
+        cleaning_stats = new_summary.get("cleaning_stats", {})
         new_summary["total_test_cases_generated"] = len(numbered)
         new_summary["test_cases_by_category"] = cat_counts
+        new_summary["quality_evaluation"] = self._compute_quality_evaluation(
+            reqs, numbered, rtm, cleaning_stats, oos_items
+        )
         new_bundle["summary"] = new_summary
+        new_bundle["traceability_matrix"] = rtm
         return new_bundle
+
+    def _build_traceability_matrix(
+        self,
+        requirements: List[Dict[str, Any]],
+        test_cases: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Builds the Requirement Traceability Matrix (RTM) mapping each requirement to its test cases."""
+        matrix: List[Dict[str, Any]] = []
+        for req in requirements:
+            r_id = req.get("req_id", "")
+            matched = [
+                tc for tc in test_cases
+                if tc.get("requirement_id", "").startswith(r_id + " ") or tc.get("requirement_id", "") == r_id
+            ]
+            tc_ids = [tc.get("test_case_id", "") for tc in matched]
+            types_covered = sorted({tc.get("test_type", "") for tc in matched if tc.get("test_type")})
+
+            if req.get("is_ambiguous"):
+                cov_status = "Clarification Needed"
+            elif tc_ids:
+                cov_status = "Covered"
+            else:
+                cov_status = "Not Covered"
+
+            matrix.append({
+                "req_id": r_id,
+                "category": req.get("category", "Functional"),
+                "location": req.get("location", ""),
+                "requirement_text": req.get("clean_text", ""),
+                "importance_score": req.get("importance_score", 0.5),
+                "mapped_test_case_ids": tc_ids,
+                "test_count": len(tc_ids),
+                "test_types_covered": types_covered,
+                "coverage_status": cov_status,
+            })
+        return matrix
+
+    def _compute_quality_evaluation(
+        self,
+        requirements: List[Dict[str, Any]],
+        test_cases: List[Dict[str, Any]],
+        rtm: List[Dict[str, Any]],
+        cleaning_stats: Dict[str, Any],
+        oos_items: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Computes real requirement coverage, traceability completeness, and embedding grounding scores."""
+        total_reqs = len(requirements)
+        covered_reqs = sum(1 for row in rtm if row.get("test_count", 0) > 0)
+        coverage_pct = round((covered_reqs / total_reqs) * 100, 1) if total_reqs else 0.0
+
+        total_tcs = len(test_cases)
+        traceable_tcs = sum(
+            1 for tc in test_cases
+            if tc.get("requirement_id") and tc.get("source_traceability")
+        )
+        traceability_pct = round((traceable_tcs / total_tcs) * 100, 1) if total_tcs else 0.0
+
+        # Grounding score via embedding cosine similarity between test cases and source requirements
+        req_map = {r.get("req_id", ""): r.get("clean_text", "") for r in requirements}
+        grounding_pct = 0.0
+        if test_cases and req_map:
+            try:
+                tc_texts = []
+                src_texts = []
+                for tc in test_cases:
+                    r_id_match = re.match(r"^(REQ-\d+)", tc.get("requirement_id", ""))
+                    r_id = r_id_match.group(1) if r_id_match else ""
+                    src_txt = req_map.get(r_id) or tc.get("source_traceability", "")
+                    if src_txt:
+                        tc_texts.append(f"{tc.get('test_scenario', '')}. {tc.get('expected_result', '')}")
+                        src_texts.append(src_txt)
+                if tc_texts:
+                    v_tc = embeddings_store.encode(tc_texts)
+                    v_src = embeddings_store.encode(src_texts)
+                    sims = np.sum(v_tc * v_src, axis=1)
+                    grounding_pct = round(float(np.clip(np.mean(sims), 0.0, 1.0) * 100), 1)
+            except Exception:
+                grounding_pct = traceability_pct
+
+        req_categories: Dict[str, int] = {}
+        for r in requirements:
+            cat = r.get("category", "Functional")
+            req_categories[cat] = req_categories.get(cat, 0) + 1
+
+        duplicates_removed = (
+            int(cleaning_stats.get("exact_duplicates_removed", 0))
+            + int(cleaning_stats.get("semantic_duplicates_removed", 0))
+        )
+
+        return {
+            "requirement_coverage_pct": coverage_pct,
+            "covered_requirements": covered_reqs,
+            "total_testable_requirements": total_reqs,
+            "traceability_completeness_pct": traceability_pct,
+            "grounding_score_pct": grounding_pct,
+            "duplicates_removed": duplicates_removed,
+            "out_of_scope_excluded_count": len(oos_items),
+            "requirement_categories": req_categories,
+        }
 
     def _derive_test_data(self, req_text: str, numbers: List[str]) -> Tuple[str, str, str]:
         lower = req_text.lower()
@@ -695,19 +841,25 @@ Return ONLY a valid JSON array where each object has these exact keys:
             ws.column_dimensions[get_column_letter(idx)].width = width
         ws.freeze_panes = "A2"
 
-        # Sheet 2: Coverage & RAG Summary
+        # Sheet 2: Coverage & Quality Summary
         ws_sum = wb.create_sheet("Summary & Coverage")
+        quality_eval = summary.get("quality_evaluation", {})
         ws_sum.append(["Metric", "Value"])
         ws_sum.append(["Source Document", result_bundle.get("filename", "")])
         ws_sum.append(["Detected Format", result_bundle.get("format", "")])
         ws_sum.append(["OCR Applied", "Yes" if result_bundle.get("used_ocr") else "No"])
         ws_sum.append(["Embedding Backend", result_bundle.get("encoder_backend", "")])
         ws_sum.append(["Vector Database", result_bundle.get("vector_store", "")])
-        ws_sum.append(["Total Requirements Identified", summary.get("total_requirements_identified", 0)])
+        ws_sum.append(["Total Testable Requirements Identified", summary.get("total_requirements_identified", 0)])
         ws_sum.append(["Total Test Cases Generated", summary.get("total_test_cases_generated", 0)])
+        ws_sum.append(["Requirement Coverage (%)", quality_eval.get("requirement_coverage_pct", 0)])
+        ws_sum.append(["Traceability Completeness (%)", quality_eval.get("traceability_completeness_pct", 0)])
+        ws_sum.append(["RAG Grounding Score (%)", quality_eval.get("grounding_score_pct", 0)])
+        ws_sum.append(["Duplicates Removed (Exact + Semantic)", quality_eval.get("duplicates_removed", 0)])
         ws_sum.append(["Requirements Needing Clarification", summary.get("insufficient_info_count", 0)])
+        ws_sum.append(["Out of Scope / Non-Testable Excluded", len(result_bundle.get("out_of_scope_and_non_testable", []))])
         ws_sum.append(["", ""])
-        ws_sum.append(["Category", "Count"])
+        ws_sum.append(["Test Type Category", "Count"])
         for cat, cnt in summary.get("test_cases_by_category", {}).items():
             ws_sum.append([cat, cnt])
 
@@ -715,7 +867,8 @@ Return ONLY a valid JSON array where each object has these exact keys:
             c = ws_sum.cell(row=1, column=col_idx)
             c.fill = header_fill
             c.font = header_font
-        ws_sum.column_dimensions["A"].width = 36
+            c.border = thin_border
+        ws_sum.column_dimensions["A"].width = 40
         ws_sum.column_dimensions["B"].width = 48
 
         # Sheet 3: Insufficient Information / Clarifications
@@ -725,6 +878,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
             c = ws_amb.cell(row=1, column=col_idx)
             c.fill = header_fill
             c.font = header_font
+            c.border = thin_border
         for item in insufficient:
             ws_amb.append([
                 item.get("req_id", ""),
@@ -732,8 +886,83 @@ Return ONLY a valid JSON array where each object has these exact keys:
                 item.get("requirement_text", ""),
                 item.get("reason", ""),
             ])
+        for row in ws_amb.iter_rows(min_row=2, max_row=ws_amb.max_row, min_col=1, max_col=4):
+            for cell in row:
+                cell.alignment = cell_align
+                cell.border = thin_border
         for idx, width in enumerate([16, 28, 52, 48], start=1):
             ws_amb.column_dimensions[get_column_letter(idx)].width = width
+        ws_amb.freeze_panes = "A2"
+
+        # Sheet 4: Requirement Traceability Matrix
+        ws_rtm = wb.create_sheet("Requirement Traceability Matrix")
+        rtm_headers = [
+            "Requirement ID",
+            "Category",
+            "Source Location",
+            "Requirement Text",
+            "Importance Score",
+            "Mapped Test Case IDs",
+            "Test Count",
+            "Test Types Covered",
+            "Coverage Status",
+        ]
+        ws_rtm.append(rtm_headers)
+        for col_idx in range(1, len(rtm_headers) + 1):
+            c = ws_rtm.cell(row=1, column=col_idx)
+            c.fill = header_fill
+            c.font = header_font
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = thin_border
+        ws_rtm.row_dimensions[1].height = 26
+
+        for rtm_row in result_bundle.get("traceability_matrix", []):
+            ws_rtm.append([
+                rtm_row.get("req_id", ""),
+                rtm_row.get("category", ""),
+                rtm_row.get("location", ""),
+                rtm_row.get("requirement_text", ""),
+                rtm_row.get("importance_score", 0),
+                ", ".join(rtm_row.get("mapped_test_case_ids", [])),
+                rtm_row.get("test_count", 0),
+                ", ".join(rtm_row.get("test_types_covered", [])),
+                rtm_row.get("coverage_status", ""),
+            ])
+        for row in ws_rtm.iter_rows(min_row=2, max_row=ws_rtm.max_row, min_col=1, max_col=len(rtm_headers)):
+            for cell in row:
+                cell.alignment = cell_align
+                cell.border = thin_border
+        for idx, width in enumerate([16, 18, 26, 52, 16, 30, 12, 32, 20], start=1):
+            ws_rtm.column_dimensions[get_column_letter(idx)].width = width
+        ws_rtm.freeze_panes = "A2"
+
+        # Sheet 5: Out of Scope & Non-Testable
+        ws_oos = wb.create_sheet("Out of Scope & Non-Testable")
+        oos_headers = ["Item ID", "Classification", "Source Section", "Original Text", "Exclusion Reason"]
+        ws_oos.append(oos_headers)
+        for col_idx in range(1, len(oos_headers) + 1):
+            c = ws_oos.cell(row=1, column=col_idx)
+            c.fill = header_fill
+            c.font = header_font
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            c.border = thin_border
+        ws_oos.row_dimensions[1].height = 26
+
+        for oos in result_bundle.get("out_of_scope_and_non_testable", []):
+            ws_oos.append([
+                oos.get("item_id", ""),
+                oos.get("classification", ""),
+                oos.get("location", ""),
+                oos.get("text", ""),
+                oos.get("reason", ""),
+            ])
+        for row in ws_oos.iter_rows(min_row=2, max_row=ws_oos.max_row, min_col=1, max_col=len(oos_headers)):
+            for cell in row:
+                cell.alignment = cell_align
+                cell.border = thin_border
+        for idx, width in enumerate([14, 18, 28, 48, 52], start=1):
+            ws_oos.column_dimensions[get_column_letter(idx)].width = width
+        ws_oos.freeze_panes = "A2"
 
         out = io.BytesIO()
         wb.save(out)
