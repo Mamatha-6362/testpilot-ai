@@ -39,9 +39,6 @@ import {
   Settings as SettingsIcon,
   ArrowRight,
   Wrench,
-  UploadCloud,
-  Info,
-  ShieldCheck,
 } from 'lucide-react';
 
 interface TestGenerationProps {
@@ -63,58 +60,7 @@ type StudioTab =
   | 'traceability'
   | 'quality'
   | 'reports'
-  | 'settings'
-  | 'about';
-
-const StudioRobotMascot: React.FC = () => (
-  <svg viewBox="0 0 96 96" className="w-16 h-16 sm:w-20 sm:h-20 shrink-0 drop-shadow-[0_8px_20px_rgba(56,189,248,0.45)]" aria-hidden="true">
-    <defs>
-      <linearGradient id="botBody" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#ffffff" />
-        <stop offset="100%" stopColor="#cbd5e1" />
-      </linearGradient>
-      <linearGradient id="botVisor" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#0f172a" />
-        <stop offset="100%" stopColor="#1e293b" />
-      </linearGradient>
-    </defs>
-    <circle cx="48" cy="14" r="5" fill="#38bdf8" />
-    <rect x="46" y="18" width="4" height="8" rx="2" fill="#bae6fd" />
-    <rect x="22" y="25" width="52" height="38" rx="18" fill="url(#botBody)" />
-    <rect x="16" y="38" width="6" height="14" rx="3" fill="#38bdf8" />
-    <rect x="74" y="38" width="6" height="14" rx="3" fill="#38bdf8" />
-    <rect x="30" y="34" width="36" height="20" rx="10" fill="url(#botVisor)" />
-    <circle cx="40" cy="44" r="4" fill="#38bdf8" />
-    <circle cx="56" cy="44" r="4" fill="#38bdf8" />
-    <path d="M43 50 Q48 53 53 50" stroke="#38bdf8" strokeWidth="2.2" strokeLinecap="round" fill="none" />
-    <rect x="31" y="66" width="34" height="20" rx="10" fill="url(#botBody)" />
-    <circle cx="48" cy="76" r="4.5" fill="#3b82f6" />
-  </svg>
-);
-
-const StudioRocketArtwork: React.FC = () => (
-  <svg viewBox="0 0 80 80" className="w-16 h-16 mx-auto drop-shadow-[0_6px_16px_rgba(99,102,241,0.45)]" aria-hidden="true">
-    <defs>
-      <linearGradient id="rocketBody" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#e0f2fe" />
-        <stop offset="60%" stopColor="#818cf8" />
-        <stop offset="100%" stopColor="#6366f1" />
-      </linearGradient>
-      <linearGradient id="rocketFlame" x1="0%" y1="0%" x2="0%" y2="100%">
-        <stop offset="0%" stopColor="#38bdf8" />
-        <stop offset="60%" stopColor="#f59e0b" />
-        <stop offset="100%" stopColor="#f43f5e" />
-      </linearGradient>
-    </defs>
-    <g transform="rotate(35 40 40)">
-      <path d="M40 12 C50 24 52 40 48 54 L32 54 C28 40 30 24 40 12 Z" fill="url(#rocketBody)" />
-      <path d="M32 42 L22 54 L32 52 Z" fill="#38bdf8" />
-      <path d="M48 42 L58 54 L48 52 Z" fill="#38bdf8" />
-      <circle cx="40" cy="33" r="5.5" fill="#0f172a" stroke="#bae6fd" strokeWidth="2" />
-      <path d="M35 55 L40 71 L45 55 Z" fill="url(#rocketFlame)" />
-    </g>
-  </svg>
-);
+  | 'settings';
 
 const STUDIO_NAV: { id: StudioTab; label: string; icon: React.ReactNode }[] = [
   { id: 'overview', label: 'Overview', icon: <Home className="w-4 h-4" /> },
@@ -259,7 +205,6 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
       setRagMatches([]);
       setStatusText(null);
       await loadRecentRuns(false);
-      setActiveTab('testcases');
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to process requirements document.');
       setStatusText(null);
@@ -401,151 +346,77 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     </div>
   );
 
+  const startStudioFromSession = (docId: string) => {
+    handleLoadSavedRun(docId);
+  };
+
+  // In all-in-one Studio view, pressing Generate transitions into showing the complete live workspace right in place
   return (
-    <div className="flex flex-col lg:flex-row gap-5 items-stretch">
-      {/* Left Studio Sidebar matching Image 1: clean, uncluttered, anyone-can-use */}
-      <aside className="hidden lg:flex w-56 xl:w-60 shrink-0 flex-col justify-between rounded-2xl bg-[#091229] border border-slate-800/80 p-4 min-h-[640px] shadow-xl shadow-black/30">
-        <div className="space-y-6">
-          {/* Sidebar Brand */}
-          <div className="flex items-center gap-3 px-1">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-blue-500/30 shrink-0">
-              <ShieldCheck className="w-5 h-5 text-white" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-extrabold text-white tracking-tight truncate">
-                TestPilot AI
-              </div>
-              <div className="text-[11px] text-slate-400 truncate">Test Case Generator</div>
-            </div>
-          </div>
-
-          {/* 3 Simple Navigation Actions matching Image 1 */}
-          <nav className="space-y-1.5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('upload')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
-                activeTab !== 'overview' && activeTab !== 'about'
-                  ? 'bg-gradient-to-r from-[#2563eb] to-[#3b82f6] text-white shadow-lg shadow-blue-600/30'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <LayoutGrid className="w-4 h-4 shrink-0" />
-              <span>All Tools</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('overview')}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                activeTab === 'overview'
-                  ? 'bg-gradient-to-r from-[#2563eb] to-[#3b82f6] text-white shadow-lg shadow-blue-600/30 font-semibold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <span className="flex items-center gap-3">
-                <History className="w-4 h-4 shrink-0" />
-                <span>History</span>
-              </span>
-              {recentRuns.length > 0 && (
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
-                  {recentRuns.length}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveTab('about')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                activeTab === 'about'
-                  ? 'bg-gradient-to-r from-[#2563eb] to-[#3b82f6] text-white shadow-lg shadow-blue-600/30 font-semibold'
-                  : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-              }`}
-            >
-              <Info className="w-4 h-4 shrink-0" />
-              <span>About</span>
-            </button>
-          </nav>
-
-          {onOpenCodeTools && (
-            <div className="pt-3 border-t border-slate-800/80">
+    <div className="flex flex-col flex-1 w-full min-h-full bg-[#070d1f]">
+      {/* Flush Single-Row Navigation & Quick Session Bar */}
+      <div className="border-b border-slate-800/80 bg-[#0a132b] px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {STUDIO_NAV.map((item) => {
+            const isActive = activeTab === item.id;
+            return (
               <button
+                key={item.id}
                 type="button"
-                onClick={onOpenCodeTools}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-cyan-300 hover:bg-slate-800/40 transition-colors"
+                onClick={() => setActiveTab(item.id)}
+                className={`px-3 py-1 rounded-full text-xs font-semibold transition-all inline-flex items-center gap-1.5 ${
+                  isActive
+                    ? 'bg-white text-slate-950 shadow-sm'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+                }`}
               >
-                <Wrench className="w-3.5 h-3.5 shrink-0" />
-                <span>Code &amp; Pytest Tools</span>
+                <span>{item.label === 'Upload SRS' ? 'All-in-One Studio' : item.label}</span>
+                {item.id === 'requirements' && requirements.length > 0 && (
+                  <span className={`text-[10px] font-mono px-1.5 rounded-full ${isActive ? 'bg-blue-100 text-blue-700' : 'bg-slate-800 text-cyan-300'}`}>
+                    {requirements.length}
+                  </span>
+                )}
+                {item.id === 'testcases' && testCases.length > 0 && (
+                  <span className={`text-[10px] font-mono px-1.5 rounded-full ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-800 text-emerald-300'}`}>
+                    {testCases.length}
+                  </span>
+                )}
               </button>
-            </div>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {recentRuns.length > 0 && (
+            <select
+              value={result?.doc_id || ''}
+              onChange={(e) => e.target.value && startStudioFromSession(e.target.value)}
+              className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none max-w-[220px]"
+              aria-label="Switch saved SRS session"
+            >
+              {recentRuns.map((run) => (
+                <option key={run.doc_id} value={run.doc_id}>
+                  {run.filename} ({run.total_test_cases} TCs)
+                </option>
+              ))}
+            </select>
+          )}
+          {result && (
+            <a
+              href={api.ragExportUrl(result.doc_id, 'xlsx')}
+              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Export Excel</span>
+            </a>
           )}
         </div>
+      </div>
 
-        {/* Bottom Rocket Accent matching Image 1 */}
-        <div className="pt-6 text-center space-y-2">
-          <StudioRocketArtwork />
-          <div className="text-xs font-bold text-slate-200 leading-snug tracking-wide">
-            Automate.
-            <br />
-            Validate. Excel.
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Studio Workspace */}
-      <div className="flex-1 min-w-0 space-y-5">
-        {/* Single Clean 9-Tab Pill Navigation Bar (No duplicate sidebar list!) */}
-        <div className="rounded-2xl bg-[#0b152c]/95 border border-slate-800/80 px-4 py-3 flex flex-col gap-2.5 shadow-lg shadow-black/20">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            {STUDIO_NAV.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-semibold transition-all inline-flex items-center gap-1.5 ${
-                    isActive
-                      ? 'bg-white text-slate-950 shadow-md'
-                      : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {item.id === 'requirements' && requirements.length > 0 && (
-                    <span className={`text-[10px] font-mono px-1.5 rounded-full ${isActive ? 'bg-blue-100 text-blue-700' : 'bg-slate-800 text-cyan-300'}`}>
-                      {requirements.length}
-                    </span>
-                  )}
-                  {item.id === 'testcases' && testCases.length > 0 && (
-                    <span className={`text-[10px] font-mono px-1.5 rounded-full ${isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-800 text-emerald-300'}`}>
-                      {testCases.length}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-            <span className="truncate">
-              Project:{' '}
-              <span className="text-slate-200 font-medium">
-                {result ? result.filename : selectedFile ? selectedFile.name : 'Ready — Upload an SRS file to begin'}
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setActiveTab('about')}
-              className="lg:hidden text-[11px] text-cyan-400 hover:underline font-medium"
-            >
-              How it works
-            </button>
-          </div>
-        </div>
-
+      {/* Main Content Container: Full-width edge-to-edge clarity layout with zero dead spaces */}
+      <div className="flex-1 px-4 sm:px-6 py-4 space-y-4">
         {/* Error Alert */}
         {errorMsg && (
-          <div className="p-3.5 rounded-xl bg-rose-950/60 border border-rose-700/60 text-xs font-mono text-rose-200 flex items-center justify-between gap-3">
+          <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-700/60 text-xs font-mono text-rose-200 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
               <span>{errorMsg}</span>
@@ -556,68 +427,10 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB: UPLOAD SRS (Image 1 Hero + Clean Workflow) ==================== */}
+        {/* ==================== TAB: ALL-IN-ONE STUDIO (Upload + Complete Output in One Place) ==================== */}
         {activeTab === 'upload' && (
-          <div className="space-y-6">
-            {/* Electric Blue-to-Violet Studio Hero Card with Friendly Robot Mascot */}
-            <div className="rounded-2xl bg-gradient-to-r from-[#0c56d0] via-[#2b47e6] to-[#7c3aed] p-6 sm:p-7 shadow-2xl shadow-blue-950/50 border border-blue-400/25 flex flex-col sm:flex-row items-center gap-5">
-              <StudioRobotMascot />
-              <div className="text-center sm:text-left space-y-1.5">
-                <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-                  TestPilot AI <span className="text-sky-300">Studio</span>
-                </h1>
-                <p className="text-sm sm:text-base text-white/95 font-semibold">
-                  AI-Based Test Case Generator Using RAG
-                </p>
-                <p className="text-xs sm:text-sm text-blue-100/90">
-                  Upload your requirements document in any format and get ready-to-use test cases.
-                </p>
-              </div>
-            </div>
-
-            {/* Clean 3-Step Progress Track matching Image 1 */}
-            <div className="flex items-center justify-between gap-3 sm:gap-5 px-2 sm:px-6">
-              <div className="flex items-center gap-2.5 shrink-0">
-                <span
-                  className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center transition-colors ${
-                    stepActive(1)
-                      ? 'bg-blue-500 text-white shadow-md shadow-blue-500/40'
-                      : 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                  }`}
-                >
-                  1
-                </span>
-                <span className="text-xs sm:text-sm font-semibold text-slate-100">Upload File</span>
-              </div>
-              <div className={`h-px flex-1 ${stepActive(2) ? 'bg-blue-500/70' : 'bg-slate-700/80'}`} />
-              <div className="flex items-center gap-2.5 shrink-0">
-                <span
-                  className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center transition-colors ${
-                    stepActive(2) ? 'bg-blue-500 text-white shadow-md shadow-blue-500/40' : 'bg-slate-800 text-slate-300 border border-slate-700'
-                  }`}
-                >
-                  2
-                </span>
-                <span className={`text-xs sm:text-sm font-semibold ${stepActive(2) ? 'text-slate-100' : 'text-slate-400'}`}>
-                  Generate
-                </span>
-              </div>
-              <div className={`h-px flex-1 ${stepActive(3) ? 'bg-emerald-500/70' : 'bg-slate-700/80'}`} />
-              <div className="flex items-center gap-2.5 shrink-0">
-                <span
-                  className={`w-7 h-7 rounded-full text-xs font-bold flex items-center justify-center transition-colors ${
-                    stepActive(3) ? 'bg-emerald-500 text-white shadow-md shadow-emerald-500/40' : 'bg-slate-800 text-slate-300 border border-slate-700'
-                  }`}
-                >
-                  3
-                </span>
-                <span className={`text-xs sm:text-sm font-semibold ${stepActive(3) ? 'text-slate-100' : 'text-slate-400'}`}>
-                  Adjust &amp; Export
-                </span>
-              </div>
-            </div>
-
-            {/* Spacious Dashed Dropzone matching Image 1 */}
+          <div className="space-y-4">
+            {/* Compact Full-Width SRS Upload & Generate Strip (Zero images, crystal clear) */}
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -625,93 +438,440 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
               }}
               onDragLeave={() => setIsDragging(false)}
               onDrop={handleDrop}
-              className={`rounded-2xl border-2 border-dashed px-6 py-10 sm:py-12 text-center space-y-3.5 transition-all ${
+              className={`rounded-2xl border p-4 sm:p-5 transition-all ${
                 isDragging
-                  ? 'border-sky-400 bg-blue-950/35 scale-[1.01]'
-                  : 'border-slate-700/90 bg-[#0b152d]/90 hover:border-blue-500/60'
+                  ? 'border-sky-400 bg-blue-950/35'
+                  : 'border-slate-800 bg-gradient-to-r from-[#0b1736] via-[#101f47] to-[#171b48]'
               }`}
             >
-              <UploadCloud className="w-12 h-12 text-sky-400 mx-auto" />
-              <div className="space-y-1">
-                <div className="text-lg sm:text-xl font-bold text-white">
-                  Drop your requirements file here
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                {/* Title + 3 clear step pills */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h1 className="text-lg sm:text-xl font-extrabold text-white tracking-tight">
+                      TestPilot AI Studio — Single-Workspace RAG Output
+                    </h1>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/20 text-sky-300 border border-blue-400/30">
+                      No API Key Required
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300">
+                    Upload PDF, DOCX, DOC, TXT, CSV, or XLSX requirements to extract rules, verify traceability, adjust counts, and export Excel — all on one screen.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] font-semibold">
+                    <span className={`px-2 py-0.5 rounded-full ${stepActive(1) ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'}`}>
+                      1. Upload SRS
+                    </span>
+                    <span className="text-slate-600">&rarr;</span>
+                    <span className={`px-2 py-0.5 rounded-full ${stepActive(2) ? 'bg-indigo-600 text-white' : 'bg-slate-800 text-slate-400'}`}>
+                      2. FAISS Analyze &amp; Generate
+                    </span>
+                    <span className="text-slate-600">&rarr;</span>
+                    <span className={`px-2 py-0.5 rounded-full ${stepActive(3) ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-400'}`}>
+                      3. Review &amp; Export 5-Sheet Excel
+                    </span>
+                  </div>
                 </div>
-                <div className="text-xs sm:text-sm text-slate-400">
-                  Supported: PDF, DOCX, DOC, TXT, CSV, XLSX
+
+                {/* Upload Controls */}
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <label className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold cursor-pointer inline-flex items-center gap-2 shadow-md shadow-blue-600/25 transition-colors">
+                    <Upload className="w-4 h-4" />
+                    <span>{selectedFile ? 'Change File' : 'Choose SRS File'}</span>
+                    <input
+                      type="file"
+                      accept=".pdf,.docx,.doc,.txt,.csv,.xlsx,.xls,.md,.rtf,.json"
+                      onChange={(e) => {
+                        handleFileChosen(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {selectedFile && (
+                    <div className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-xs text-slate-200 flex items-center gap-2 max-w-[210px]">
+                      <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span className="truncate">{selectedFile.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFile(null)}
+                        className="text-slate-400 hover:text-white shrink-0"
+                        title="Clear selected file"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleGenerate}
+                    disabled={isProcessing || !selectedFile}
+                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#2563eb] to-[#7c3aed] hover:opacity-95 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-lg shadow-blue-600/25 disabled:opacity-40 cursor-pointer"
+                  >
+                    <Sparkles className={`w-4 h-4 ${isProcessing ? 'animate-spin' : ''}`} />
+                    <span>{isProcessing ? 'Processing...' : 'Generate Test Cases'}</span>
+                    {!isProcessing && <ArrowRight className="w-4 h-4" />}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleTrySample}
+                    disabled={isProcessing}
+                    className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700 hover:border-cyan-500 text-xs font-medium text-slate-200 transition-colors disabled:opacity-40"
+                  >
+                    Try Sample SRS
+                  </button>
                 </div>
               </div>
-              <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">OR</div>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
-                <label className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold cursor-pointer inline-flex items-center gap-2 transition-all shadow-lg shadow-blue-600/30">
-                  <FileText className="w-4 h-4" />
-                  Choose File
-                  <input
-                    type="file"
-                    accept=".pdf,.docx,.doc,.txt,.csv,.xlsx,.xls,.md,.rtf,.json"
-                    onChange={(e) => {
-                      handleFileChosen(e.target.files?.[0]);
-                      e.target.value = '';
-                    }}
-                    className="hidden"
-                  />
-                </label>
-                <span className="text-sm text-slate-300">
-                  {selectedFile ? selectedFile.name : 'No file chosen'}
-                </span>
-              </div>
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={handleTrySample}
-                  disabled={isProcessing}
-                  className="text-xs text-sky-300 hover:text-sky-200 underline underline-offset-4 cursor-pointer disabled:opacity-40"
-                >
-                  Try built-in sample SRS document in 1 click
-                </button>
-              </div>
+
+              {statusText && (
+                <div className="mt-3 p-2.5 rounded-lg bg-blue-950/60 border border-blue-700/50 text-xs text-sky-200 flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+                  <span>{statusText}</span>
+                </div>
+              )}
             </div>
 
-            {/* Selected File Row matching Image 1 */}
-            {selectedFile && (
-              <div className="rounded-xl bg-[#0e1a36] border border-slate-700/80 px-4 py-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <div className="w-9 h-9 rounded-lg bg-slate-800/90 border border-slate-700 flex items-center justify-center shrink-0">
-                    <FileText className="w-4 h-4 text-sky-400" />
+            {/* Unified Clarity Output Section Right Below in the Same Screen */}
+            {result ? (
+              <div className="space-y-4">
+                {/* 4 Clear Summary KPIs */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-400">Testable Requirements</div>
+                    <div className="flex items-baseline justify-between mt-1">
+                      <span className="text-2xl font-extrabold text-white">{result.summary.total_requirements_identified}</span>
+                      <span className="text-[11px] text-slate-400">{oosItems.length} Out-of-Scope</span>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-sm font-bold text-white truncate">{selectedFile.name}</div>
-                    <div className="text-xs text-slate-400">
-                      {(selectedFile.size / 1024).toFixed(1)} KB
+                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-400">Generated Test Cases</div>
+                    <div className="flex items-baseline justify-between mt-1">
+                      <span className="text-2xl font-extrabold text-emerald-400">{result.summary.total_test_cases_generated}</span>
+                      <span className="text-[11px] text-slate-400">
+                        {Object.keys(result.summary.test_cases_by_category).length} Types
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-400">Requirement Coverage</div>
+                    <div className="flex items-baseline justify-between mt-1">
+                      <span className="text-2xl font-extrabold text-cyan-400">{quality?.requirement_coverage_pct ?? 100}%</span>
+                      <span className="text-[11px] text-slate-400">Grounding {quality?.grounding_score_pct ?? 100}%</span>
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#0c162e] border border-slate-800 px-4 py-3">
+                    <div className="text-[11px] font-medium text-slate-400">Clarifications Needed</div>
+                    <div className="flex items-baseline justify-between mt-1">
+                      <span className="text-2xl font-extrabold text-amber-400">{result.summary.insufficient_info_count}</span>
+                      <span className="text-[11px] text-slate-400">
+                        {(result.summary.cleaning_stats?.exact_duplicates_removed ?? 0) +
+                          (result.summary.cleaning_stats?.semantic_duplicates_removed ?? 0)}{' '}
+                        Duplicates Removed
+                      </span>
                     </div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedFile(null)}
-                  className="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800/60 transition-colors"
-                  title="Remove selected file"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                {/* Inline Count Controls + Instant 5-Sheet Excel / CSV / JSON Downloads */}
+                <div className="rounded-xl bg-[#0c162e] border border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5 mr-1">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
+                      Adjust Count:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleAdjust({ action: 'decrease', delta: 3 })}
+                      disabled={isAdjusting || testCases.length <= 1}
+                      className="btn-danger text-xs py-1 px-2.5 disabled:opacity-40"
+                    >
+                      <Minus className="w-3 h-3" /> 3
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAdjust({ action: 'increase', delta: 3 })}
+                      disabled={isAdjusting || testCases.length >= 60}
+                      className="btn-success text-xs py-1 px-2.5 disabled:opacity-40"
+                    >
+                      <Plus className="w-3 h-3" /> 3
+                    </button>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (adjustInput.trim()) handleAdjust({ command: adjustInput.trim() });
+                      }}
+                      className="flex items-center gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={adjustInput}
+                        onChange={(e) => setAdjustInput(e.target.value)}
+                        placeholder="e.g. 'add 5 negative tests' or 'reduce to 10'"
+                        className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none w-52 sm:w-64"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isAdjusting || !adjustInput.trim()}
+                        className="btn-primary text-xs py-1 px-3 disabled:opacity-40"
+                      >
+                        Apply
+                      </button>
+                    </form>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <a
+                      href={api.ragExportUrl(result.doc_id, 'xlsx')}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      5-Sheet Excel (.xlsx)
+                    </a>
+                    <a
+                      href={api.ragExportUrl(result.doc_id, 'csv')}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      <Download className="w-3.5 h-3.5" /> CSV
+                    </a>
+                    <a
+                      href={api.ragExportUrl(result.doc_id, 'json')}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium inline-flex items-center gap-1"
+                    >
+                      JSON
+                    </a>
+                  </div>
+                </div>
+
+                {/* Split All-in-One Output Grid: Left = Requirements & RAG Search, Right = Clear Test Cases */}
+                <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                  {/* Left 4 Columns: Requirements Digest & Live FAISS Search */}
+                  <div className="xl:col-span-4 rounded-xl bg-[#0c162e] border border-slate-800 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-bold text-white">
+                        Requirements &amp; RAG Search ({requirements.length})
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('requirements')}
+                        className="text-[11px] text-cyan-400 hover:underline"
+                      >
+                        Full View
+                      </button>
+                    </div>
+
+                    <form onSubmit={handleRagSearch} className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={ragQuery}
+                        onChange={(e) => setRagQuery(e.target.value)}
+                        placeholder="Search requirements (e.g. payment)..."
+                        className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:border-cyan-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={isSearchingRag || !ragQuery.trim()}
+                        className="btn-primary text-xs py-1.5 px-3 disabled:opacity-40"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                      </button>
+                      {ragMatches.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRagMatches([]);
+                            setRagQuery('');
+                          }}
+                          className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs"
+                          title="Reset search"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </form>
+
+                    <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
+                      {(ragMatches.length > 0 ? ragMatches : requirements).map((item) => (
+                        <div
+                          key={item.req_id}
+                          className={`p-3 rounded-lg bg-slate-950/80 border text-xs space-y-1 ${
+                            item.is_ambiguous ? 'border-amber-700/60' : 'border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-mono">
+                            <span className="text-cyan-300 font-bold">{item.req_id}</span>
+                            {'score' in item ? (
+                              <span className="text-emerald-400 text-[11px]">
+                                Match {(item.score * 100).toFixed(0)}%
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">
+                                {'category' in item ? item.category : 'Functional'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-slate-200 leading-relaxed">{item.clean_text}</p>
+                          {item.is_ambiguous && (
+                            <div className="text-[11px] text-amber-400">
+                              Clarification needed: {item.ambiguity_reason}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Right 8 Columns: Clear Interactive Test Cases */}
+                  <div className="xl:col-span-8 rounded-xl bg-[#0c162e] border border-slate-800 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setCategoryFilter('all')}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                            categoryFilter === 'all'
+                              ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
+                              : 'bg-slate-900 text-slate-400 border-slate-800'
+                          }`}
+                        >
+                          All ({testCases.length})
+                        </button>
+                        {Object.entries(result.summary.test_cases_by_category).map(([cat, count]) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setCategoryFilter(cat)}
+                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border ${
+                              categoryFilter === cat
+                                ? 'bg-cyan-950 text-cyan-300 border-cyan-500'
+                                : 'bg-slate-900 text-slate-400 border-slate-800'
+                            }`}
+                          >
+                            {cat} ({count})
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('cards')}
+                          className={`px-2 py-1 rounded text-xs inline-flex items-center gap-1 ${
+                            viewMode === 'cards' ? 'bg-slate-800 text-cyan-300' : 'text-slate-400'
+                          }`}
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5" /> Cards
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('table')}
+                          className={`px-2 py-1 rounded text-xs inline-flex items-center gap-1 ${
+                            viewMode === 'table' ? 'bg-slate-800 text-cyan-300' : 'text-slate-400'
+                          }`}
+                        >
+                          <Table2 className="w-3.5 h-3.5" /> Table
+                        </button>
+                      </div>
+                    </div>
+
+                    {viewMode === 'cards' ? (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[540px] overflow-y-auto pr-1">
+                        {filteredCases.map((tc) => (
+                          <div
+                            key={tc.test_case_id}
+                            className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 hover:border-cyan-700/60 transition-colors space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-slate-900 text-cyan-300 border border-cyan-800/50">
+                                  {tc.test_case_id}
+                                </span>
+                                <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-blue-950 text-blue-300 border border-blue-800/50">
+                                  {tc.requirement_id}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded text-[11px] font-mono border ${badgeStyleForType(tc.test_type)}`}>
+                                  {tc.test_type}
+                                </span>
+                              </div>
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${priorityBadge(tc.priority)}`}>
+                                {tc.priority}
+                              </span>
+                            </div>
+
+                            <h3 className="text-xs sm:text-sm font-bold text-white leading-snug">
+                              {tc.test_scenario}
+                            </h3>
+
+                            <div className="text-[11px] text-slate-300 space-y-1">
+                              <div>
+                                <span className="text-slate-400 font-semibold">Preconditions: </span>
+                                {tc.preconditions}
+                              </div>
+                              <div>
+                                <span className="text-slate-400 font-semibold">Steps: </span>
+                                <span className="whitespace-pre-line">{tc.test_steps}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-400 font-semibold">Test Data: </span>
+                                <span className="font-mono text-amber-300">{tc.test_data}</span>
+                              </div>
+                              <div>
+                                <span className="text-emerald-400 font-semibold">Expected: </span>
+                                {tc.expected_result}
+                              </div>
+                            </div>
+
+                            <div className="pt-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => setInspectedCase(tc)}
+                                className="text-[11px] text-cyan-400 hover:underline inline-flex items-center gap-1"
+                              >
+                                <Eye className="w-3 h-3" /> Source Traceability
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
+                        <table className="w-full text-left text-xs border-collapse">
+                          <thead className="bg-slate-950 text-slate-400 font-mono text-[11px] sticky top-0">
+                            <tr>
+                              <th className="p-2.5 border-b border-slate-800">TC ID</th>
+                              <th className="p-2.5 border-b border-slate-800">Req ID</th>
+                              <th className="p-2.5 border-b border-slate-800">Type</th>
+                              <th className="p-2.5 border-b border-slate-800">Scenario</th>
+                              <th className="p-2.5 border-b border-slate-800">Expected Result</th>
+                              <th className="p-2.5 border-b border-slate-800">Priority</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/70">
+                            {filteredCases.map((tc) => (
+                              <tr key={tc.test_case_id} className="hover:bg-slate-900/50">
+                                <td className="p-2.5 font-mono text-cyan-300 whitespace-nowrap">{tc.test_case_id}</td>
+                                <td className="p-2.5 font-mono text-blue-300 whitespace-nowrap">{tc.requirement_id}</td>
+                                <td className="p-2.5 whitespace-nowrap">{tc.test_type}</td>
+                                <td className="p-2.5 text-white font-medium">{tc.test_scenario}</td>
+                                <td className="p-2.5 text-slate-300">{tc.expected_result}</td>
+                                <td className="p-2.5 whitespace-nowrap">{tc.priority}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
-            )}
-
-            {/* Full-width Electric Gradient Generate CTA Button matching Image 1 */}
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={isProcessing || !selectedFile}
-              className="w-full py-4 px-6 rounded-xl bg-gradient-to-r from-[#2563eb] via-[#3b82f6] to-[#7c3aed] hover:opacity-95 text-white text-base font-bold flex items-center justify-center gap-2.5 shadow-xl shadow-blue-600/30 disabled:opacity-45 transition-all cursor-pointer"
-            >
-              <Sparkles className={`w-5 h-5 ${isProcessing ? 'animate-spin' : ''}`} />
-              <span>{isProcessing ? 'Analyzing SRS & Generating Test Cases...' : 'Generate Test Cases'}</span>
-              {!isProcessing && <ArrowRight className="w-5 h-5" />}
-            </button>
-
-            {statusText && (
-              <div className="p-4 rounded-xl bg-blue-950/50 border border-blue-700/50 text-xs sm:text-sm text-sky-200 flex items-center gap-3">
-                <Sparkles className="w-4 h-4 animate-spin text-sky-400 shrink-0" />
-                <span>{statusText}</span>
+            ) : (
+              <div className="rounded-xl bg-[#0c162e] border border-slate-800 p-8 text-center space-y-3">
+                <h2 className="text-base font-bold text-white">Ready for Your Requirements Document</h2>
+                <p className="text-xs text-slate-400 max-w-lg mx-auto">
+                  Choose any PDF, DOCX, DOC, TXT, CSV, or XLSX SRS file above (or click Try Sample SRS) to generate traceable test cases, detect clarifications, and export your 5-sheet Excel report right here.
+                </p>
               </div>
             )}
           </div>
@@ -1436,57 +1596,6 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                 )}
               </div>
             </form>
-          </div>
-        )}
-
-        {/* ==================== TAB: ABOUT (Plain-English Studio Guide) ==================== */}
-        {activeTab === 'about' && (
-          <div className="space-y-5">
-            <div className="rounded-2xl bg-gradient-to-r from-[#0c56d0] via-[#2b47e6] to-[#7c3aed] p-6 border border-blue-400/25 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div className="space-y-1 text-center sm:text-left">
-                <h2 className="text-xl font-extrabold text-white">How TestPilot AI Studio Works</h2>
-                <p className="text-xs sm:text-sm text-blue-100/90">
-                  Turn any Software Requirements Specification (SRS) into traceable QA test suites in three simple steps.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('upload')}
-                className="px-4 py-2 rounded-xl bg-white text-slate-950 font-bold text-xs shadow-md hover:bg-blue-50 shrink-0"
-              >
-                Start Uploading
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="glass-panel p-5 space-y-2">
-                <span className="inline-flex w-7 h-7 rounded-full bg-blue-600 text-white text-xs font-bold items-center justify-center">
-                  1
-                </span>
-                <h3 className="text-sm font-bold text-white">Upload Any SRS Format</h3>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Supports PDF (including scanned OCR), DOCX, DOC, TXT, CSV, and XLSX. Duplicate noise, headers, and non-testable notes are cleaned automatically.
-                </p>
-              </div>
-              <div className="glass-panel p-5 space-y-2">
-                <span className="inline-flex w-7 h-7 rounded-full bg-indigo-600 text-white text-xs font-bold items-center justify-center">
-                  2
-                </span>
-                <h3 className="text-sm font-bold text-white">RAG Retrieval &amp; Generation</h3>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Every requirement is indexed in a FAISS vector store with <code className="text-cyan-300">all-MiniLM-L6-v2</code> embeddings so every generated test case is strictly grounded in your document.
-                </p>
-              </div>
-              <div className="glass-panel p-5 space-y-2">
-                <span className="inline-flex w-7 h-7 rounded-full bg-emerald-600 text-white text-xs font-bold items-center justify-center">
-                  3
-                </span>
-                <h3 className="text-sm font-bold text-white">Review, Adjust &amp; Export</h3>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Increase or decrease test counts on demand, verify Requirement Traceability &amp; Quality scores, and download a 5-sheet Excel QA workbook.
-                </p>
-              </div>
-            </div>
           </div>
         )}
       </div>

@@ -16,7 +16,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   activeDocumentName,
 }) => {
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-slate-800/80 bg-[#080e1d]/95 backdrop-blur-md px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+    <header className="sticky top-0 z-40 w-full border-b border-slate-800/80 bg-[#080e1d]/95 backdrop-blur-md px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3">
       {/* Brand matching Studio Header */}
       <div className="flex items-center gap-3 min-w-0">
         <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center shrink-0">

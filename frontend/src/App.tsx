@@ -111,6 +111,8 @@ export const App: React.FC = () => {
   const latestRun = runs[0];
   const activeFailuresCount = latestRun ? latestRun.failed_count : 0;
 
+  const isStudioFullBleed = !showSidebar && currentTab === 'generate';
+
   return (
     <div className="flex flex-col min-h-screen bg-[#060b18] text-slate-100 font-sans">
       <Navbar
@@ -124,7 +126,7 @@ export const App: React.FC = () => {
         activeDocumentName={activeDocName}
       />
 
-      <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
+      <div className="flex flex-col md:flex-row flex-1">
         {showSidebar && (
           <Sidebar
             currentTab={currentTab}
@@ -136,8 +138,12 @@ export const App: React.FC = () => {
           />
         )}
 
-        <main className="flex-1 overflow-y-auto p-3 sm:p-5 md:p-7 bg-gradient-to-br from-[#060b18] via-[#0b1328] to-[#060b18]">
-          <div className="max-w-7xl mx-auto">
+        <main
+          className={`flex-1 flex flex-col overflow-y-auto bg-gradient-to-br from-[#060b18] via-[#0b1328] to-[#060b18] ${
+            isStudioFullBleed ? 'p-0' : 'p-3 sm:p-5 md:p-6'
+          }`}
+        >
+          <div className={isStudioFullBleed ? 'flex-1 flex flex-col w-full' : 'max-w-7xl mx-auto w-full'}>
             {currentTab === 'dashboard' && (
               <Dashboard
                 activeProject={activeProject}
