@@ -555,19 +555,44 @@ def test_paste_text_quantity_crud_pdf_docx_and_selected_exports():
     for tc in bundle["test_cases"]:
         assert required_keys.issubset(tc.keys())
 
-    # Increase dynamically to 20 unique test cases, then to 50
-    res_20 = client.post(f"/api/rag/adjust/{doc_id}", json={"action": "set", "target_count": 20})
-    assert res_20.status_code == 200
-    b20 = res_20.json()
-    assert len(b20["test_cases"]) == 20
-    scens_20 = [c["test_scenario"].lower() for c in b20["test_cases"]]
-    assert len(set(scens_20)) == 20
+    # Increase dynamically to 55, then to 100 (preserving ALL original cases & IDs cleanly)
+    res_55 = client.post(f"/api/rag/adjust/{doc_id}", json={"action": "set", "target_count": 55})
+    assert res_55.status_code == 200
+    b55 = res_55.json()
+    assert len(b55["test_cases"]) == 55
+    original_55_ids = [c["test_case_id"] for c in b55["test_cases"]]
+    original_55_scens = [c["test_scenario"] for c in b55["test_cases"]]
 
-    res_50 = client.post(f"/api/rag/adjust/{doc_id}", json={"action": "set", "target_count": 50})
-    assert res_50.status_code == 200
-    assert len(res_50.json()["test_cases"]) == 50
+    res_100 = client.post(f"/api/rag/adjust/{doc_id}", json={"action": "set", "target_count": 100})
+    assert res_100.status_code == 200
+    b100 = res_100.json()
+    assert len(b100["test_cases"]) == 100
+    assert [c["test_case_id"] for c in b100["test_cases"][:55]] == original_55_ids
+    assert [c["test_scenario"] for c in b100["test_cases"][:55]] == original_55_scens
+    all_100_ids = [c["test_case_id"] for c in b100["test_cases"]]
+    assert len(set(all_100_ids)) == 100
+
+    # Decrease to 30 and confirm multi-requirement coverage + pinned case kept
+    res_30 = client.post(
+        f"/api/rag/adjust/{doc_id}",
+        json={"action": "set", "target_count": 30, "keep_ids": ["TC_010"]},
+    )
+    assert res_30.status_code == 200
+    b30 = res_30.json()
+    assert len(b30["test_cases"]) == 30
+    assert b30["summary"]["quality_evaluation"]["requirement_coverage_pct"] == 100.0
+
+    # Regenerate selected test cases
+    res_regen_sel = client.post(
+        f"/api/rag/runs/{doc_id}/testcases/regenerate-selected",
+        json={"test_case_ids": ["TC_002", "TC_004"]},
+    )
+    assert res_regen_sel.status_code == 200
+    assert len(res_regen_sel.json()["test_cases"]) == 30
+    assert "Regenerated" in res_regen_sel.json()["test_cases"][1]["title"]
 
     # Decrease to 5 while retaining pinned TC_003
+    b20 = b55
     pinned_scen = b20["test_cases"][2]["test_scenario"]
     res_5 = client.post(
         f"/api/rag/adjust/{doc_id}",

@@ -601,6 +601,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
         ) -> Dict[str, Any]:
             return {
                 "requirement_id": src_ref,
+                "requirement_source_ref": f"{req_obj.source_file} — {req_obj.location}",
                 "title": title,
                 "module_name": req_obj.location or "General",
                 "test_scenario": scen,
@@ -837,17 +838,51 @@ Return ONLY a valid JSON array where each object has these exact keys:
                     )
                 )
 
+            # 9. Non-functional Test Case (when usability, responsive layout, performance, compatibility, or availability apply)
+            nfr_signal = req.category == "Non-Functional" or bool(
+                re.search(
+                    r"\b(mobile|desktop|responsive|performance|latency|load|scalability|availability|accessibility|understandable error)\b",
+                    req.clean_text.lower(),
+                )
+            )
+            if nfr_signal:
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Non-functional compliance for {prof['core_l'][:58]}",
+                        scen=f"Verify non-functional quality attribute ({req.location}): {prof['core_l'][:65]}",
+                        desc=f"Verify responsive rendering, usability, or runtime SLA requirement: {req.clean_text}",
+                        pre="Application running on desktop (1440px) and mobile (375px) viewports with performance profiler active.",
+                        steps=(
+                            f"1. Open target workflow in '{req.location}' across desktop and mobile viewports.\n"
+                            "2. Verify layout alignment, readable error alerts, and response time within expected threshold.\n"
+                            "3. Confirm zero horizontal overflow, overlapping controls, or unhandled UI errors."
+                        ),
+                        data="Desktop 1440x900 & Mobile 375x812 viewports + standard validation triggers",
+                        expected="UI renders cleanly on desktop and mobile with readable feedback and no layout/SLA degradation.",
+                        t_type="Non-functional",
+                        prio="Medium",
+                        trace=trace_snippet,
+                    )
+                )
+
         return self._deduplicate_and_number(all_candidates, target_count, selected_types)
 
     def adjust_bundle_count(
         self,
         bundle: Dict[str, Any],
         action: str,
-        delta: int = 3,
+        delta: int = 5,
         target_count: Optional[int] = None,
         keep_ids: Optional[List[str]] = None,
+        remove_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
-        """Increases, decreases, or sets generated test case count dynamically without duplicating existing ones."""
+        """
+        Intelligently scales generated test cases up (preserving ALL existing cases & IDs while querying
+        FAISS for under-tested requirements) or down (preserving per-requirement coverage + pinned IDs).
+        """
+        doc_id = bundle.get("doc_id", "")
         current_cases = list(bundle.get("test_cases", []))
         reqs = bundle.get("requirements", [])
         if not reqs:
@@ -855,7 +890,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
 
         cur_len = len(current_cases)
         if action == "set" and target_count is not None:
-            desired = max(1, min(int(target_count), 100))
+            desired = max(1, min(int(target_count), 200))
             if desired < cur_len:
                 action = "decrease"
                 delta = cur_len - desired
@@ -865,77 +900,316 @@ Return ONLY a valid JSON array where each object has these exact keys:
             else:
                 return bundle
 
-        delta = max(1, min(int(delta), 100))
+        delta = max(1, min(int(delta), 200))
         if action == "decrease":
             new_count = max(1, cur_len - delta)
             keep_id_set = {k.strip() for k in (keep_ids or []) if k.strip()}
+            remove_id_set = {r.strip() for r in (remove_ids or []) if r.strip()}
             prio_rank = {"High": 0, "Medium": 1, "Low": 2}
-            # Prioritize user-pinned/selected cases first, then by Priority
-            keep_indices = sorted(
-                range(cur_len),
-                key=lambda i: (
-                    0 if current_cases[i].get("test_case_id") in keep_id_set else 1,
-                    prio_rank.get(current_cases[i].get("priority", "Medium"), 1),
-                    i,
-                ),
-            )[:new_count]
-            keep_set = set(keep_indices)
-            updated_cases = [current_cases[i] for i in range(cur_len) if i in keep_set]
+
+            # If user explicitly picked test_case_ids to remove, honor those first
+            eligible = [tc for tc in current_cases if tc.get("test_case_id") not in remove_id_set]
+            if len(eligible) <= new_count:
+                kept_list = eligible[:new_count] if eligible else current_cases[:new_count]
+            else:
+                # Coverage-preserving selection: pin keep_ids, ensure >=1 high-priority case per requirement, then fill by Priority
+                selected_indices = set()
+                covered_reqs = set()
+
+                for idx, tc in enumerate(eligible):
+                    if tc.get("test_case_id") in keep_id_set and len(selected_indices) < new_count:
+                        selected_indices.add(idx)
+                        m = re.match(r"^(REQ-\d+)", tc.get("requirement_id", ""))
+                        if m:
+                            covered_reqs.add(m.group(1))
+
+                # Pass 1: Keep at least 1 highest-priority case per uncovered requirement
+                ordered_indices = sorted(
+                    range(len(eligible)),
+                    key=lambda i: (prio_rank.get(eligible[i].get("priority", "Medium"), 1), i),
+                )
+                for idx in ordered_indices:
+                    if len(selected_indices) >= new_count:
+                        break
+                    if idx in selected_indices:
+                        continue
+                    m = re.match(r"^(REQ-\d+)", eligible[idx].get("requirement_id", ""))
+                    r_id = m.group(1) if m else ""
+                    if r_id and r_id not in covered_reqs:
+                        covered_reqs.add(r_id)
+                        selected_indices.add(idx)
+
+                # Pass 2: Fill remaining slots by Priority
+                for idx in ordered_indices:
+                    if len(selected_indices) >= new_count:
+                        break
+                    if idx not in selected_indices:
+                        selected_indices.add(idx)
+
+                kept_list = [eligible[i] for i in range(len(eligible)) if i in selected_indices]
+
+            updated_cases = self._deduplicate_and_number(kept_list, preserve_ids=False)
         else:
-            new_count = min(100, cur_len + delta)
-            updated_cases = list(current_cases)
+            # INCREASE: Preserve ALL existing test cases & IDs intact, find under-tested reqs via FAISS, append unique new IDs
+            new_count = min(200, cur_len + delta)
+            preserved = self._deduplicate_and_number(current_cases, preserve_ids=True)
+            updated_cases = list(preserved)
+
             seen_keys = {
                 re.sub(r"[^a-z0-9]+", " ", f"{tc.get('test_type', '')} {tc.get('test_scenario', '')}".lower()).strip()
                 for tc in updated_cases
             }
+            existing_req_counts: Dict[str, int] = {}
+            existing_req_types: Dict[str, set] = {}
+            max_id_num = 0
+            for tc in updated_cases:
+                m_id = re.search(r"(\d+)$", str(tc.get("test_case_id", "")))
+                if m_id:
+                    max_id_num = max(max_id_num, int(m_id.group(1)))
+                m_req = re.match(r"^(REQ-\d+)", str(tc.get("requirement_id", "")))
+                if m_req:
+                    rid = m_req.group(1)
+                    existing_req_counts[rid] = existing_req_counts.get(rid, 0) + 1
+                    existing_req_types.setdefault(rid, set()).add(tc.get("test_type", ""))
 
+            # Ensure FAISS index is warm for semantic retrieval of related requirements
+            if doc_id and doc_id not in embeddings_store.indices:
+                req_objs = [
+                    CleanedRequirement(
+                        req_id=r["req_id"],
+                        source_file=r.get("source_file", bundle.get("filename", "")),
+                        location=r.get("location", "General"),
+                        raw_text=r.get("clean_text", ""),
+                        clean_text=r.get("clean_text", ""),
+                        content_hash="",
+                        category=r.get("category", "Functional"),
+                        has_constraints=bool(r.get("has_constraints", False)),
+                        has_negative_rule=bool(r.get("has_negative_rule", False)),
+                        has_security_context=bool(r.get("has_security_context", False)),
+                        is_ambiguous=bool(r.get("is_ambiguous", False)),
+                        ambiguity_reason=r.get("ambiguity_reason", ""),
+                        importance_score=float(r.get("importance_score", 0.5)),
+                    )
+                    for r in reqs
+                ]
+                embeddings_store.build_index(doc_id, req_objs)
+
+            # Sort under-tested non-ambiguous requirements first
             non_ambig = [r for r in reqs if not r.get("is_ambiguous")] or reqs
+            prioritized_reqs = sorted(
+                non_ambig,
+                key=lambda r: (existing_req_counts.get(r["req_id"], 0), -float(r.get("importance_score", 0.5))),
+            )
+
             extra_angles = [
-                ("Equivalence Partitioning", "Medium", "Verify equivalence partition handling", "Valid representative partition vs null/unsupported class"),
-                ("Integration", "Medium", "Verify end-to-end persistence and downstream state consistency", "Valid submission verified after page reload & audit log check"),
-                ("Edge Case", "Medium", "Verify whitespace trimming, Unicode characters, and double-submit resilience", "Leading/trailing spaces, UTF-8 text, and rapid double-submit"),
-                ("Boundary Value", "High", "Verify minimum non-empty and maximum field length thresholds", "1-character min input and 255-character max input"),
-                ("Exception Handling", "High", "Verify graceful recovery when session expires or submission is interrupted", "Expired session token mid-workflow or aborted request"),
-                ("Negative", "High", "Verify strict rejection when mandatory fields are missing", "JSON payload with missing/empty mandatory fields"),
-                ("Validation", "Medium", "Verify special character sanitization and input format check", "Special symbols & HTML brackets <script>"),
+                ("Boundary Value", "High", "Lower/upper character & numeric boundary check", "Min valid threshold vs just-outside-bounds input"),
+                ("Equivalence Partitioning", "Medium", "Valid vs invalid equivalence class partitioning", "Representative valid class vs empty/invalid class"),
+                ("Integration", "Medium", "Cross-module persistence & FAISS-linked flow check", "Action executed in primary module and verified downstream"),
+                ("Validation", "Medium", "Special character, formatting & encoding sanitization check", "UTF-8 symbols, trimmed whitespace, and special punctuation"),
+                ("Exception Handling", "High", "Interrupted submission, timeout & duplicate request recovery", "Rapid double-submit or interrupted request mid-flow"),
+                ("Edge Case", "Low", "Empty optional fields & concurrent multi-tab state handling", "Optional fields omitted across concurrent user session"),
+                ("Non-functional", "Medium", "Mobile vs desktop viewport & error readability check", "375px mobile & 1440px desktop viewport rendering"),
+                ("Negative", "High", "Strict rejection on malformed or unauthorized payload", "Missing mandatory attributes / invalid format input"),
             ]
-            angle_idx = 0
-            while len(updated_cases) < new_count and angle_idx < 300:
-                req = non_ambig[angle_idx % len(non_ambig)]
-                t_type, prio, desc_prefix, data_hint = extra_angles[angle_idx % len(extra_angles)]
-                round_no = (angle_idx // len(non_ambig)) + 1
-                short_txt = req["clean_text"][:55].rstrip(".")
-                scen = f"{desc_prefix} — {short_txt} (#{round_no})"
+
+            next_tc_num = max_id_num + 1
+            attempt = 0
+            # Build vector store matrix of existing scenarios for semantic near-duplicate guard
+            while len(updated_cases) < new_count and attempt < 600:
+                req = prioritized_reqs[attempt % len(prioritized_reqs)]
+                rid = req["req_id"]
+                req_types_have = existing_req_types.get(rid, set())
+
+                # Pick an angle missing for this requirement first
+                angle_choice = extra_angles[(attempt // max(1, len(prioritized_reqs))) % len(extra_angles)]
+                for cand_ang in extra_angles:
+                    if cand_ang[0] not in req_types_have:
+                        angle_choice = cand_ang
+                        break
+
+                t_type, prio, angle_title, data_hint = angle_choice
+                round_no = (attempt // max(1, len(prioritized_reqs) * len(extra_angles))) + 1
+                if t_type in req_types_have and round_no == 1:
+                    round_no = 2
+
+                retrieved = embeddings_store.retrieve(doc_id, req["clean_text"], top_k=3) if doc_id else []
+                rel = [x for x in retrieved if x["req_id"] != rid]
+                rel_note = f" (integrated with {rel[0]['req_id']})" if (rel and t_type == "Integration") else ""
+
+                req_obj = CleanedRequirement(
+                    req_id=rid,
+                    source_file=req.get("source_file", bundle.get("filename", "")),
+                    location=req.get("location", "General"),
+                    raw_text=req.get("clean_text", ""),
+                    clean_text=req.get("clean_text", ""),
+                    content_hash="",
+                    category=req.get("category", "Functional"),
+                    has_constraints=bool(req.get("has_constraints", False)),
+                    has_negative_rule=bool(req.get("has_negative_rule", False)),
+                    has_security_context=bool(req.get("has_security_context", False)),
+                )
+                prof = self._extract_clause_profile(req_obj)
+                numbers = re.findall(r"\b\d+(?:\.\d+)?\b", req.get("clean_text", ""))
+                v_data, inv_data, b_data = self._derive_test_data(req.get("clean_text", ""), numbers, prof["domain"])
+                specific_data = (
+                    b_data if t_type == "Boundary Value"
+                    else (inv_data if t_type in ("Negative", "Exception Handling", "Validation") else f"{v_data} [{data_hint}]")
+                )
+
+                scen = f"{angle_title} for {prof['core_l'][:62]}{rel_note}" + (f" (Variant {round_no})" if round_no > 1 else "")
                 norm = re.sub(r"[^a-z0-9]+", " ", f"{t_type} {scen}".lower()).strip()
+
                 if norm not in seen_keys:
                     seen_keys.add(norm)
+                    existing_req_types.setdefault(rid, set()).add(t_type)
+                    existing_req_counts[rid] = existing_req_counts.get(rid, 0) + 1
+
+                    tc_id = f"TC_{next_tc_num:03d}"
+                    next_tc_num += 1
+                    src_file = req.get("source_file", bundle.get("filename", ""))
+                    loc = req.get("location", "General")
+                    fn_slug = re.sub(r"[^a-z0-9]+", "_", scen.lower()).strip("_")[:36] or f"case_{next_tc_num}"
+                    expected_str = (
+                        f"System handles {t_type.lower()} check for '{prof['core_l'][:65]}' accurately without unhandled error."
+                    )
+
                     updated_cases.append({
-                        "requirement_id": f"{req['req_id']} ({req['source_file']}, {req['location']})",
-                        "title": f"{t_type}: {short_txt}",
-                        "module_name": req.get("location", "General"),
+                        "test_case_id": tc_id,
+                        "requirement_id": f"{rid} ({src_file}, {loc})",
+                        "requirement_source_ref": f"{src_file} — {loc}",
+                        "title": f"{t_type}: {prof['core_cap'][:65]}",
+                        "module_name": loc,
                         "test_scenario": scen,
-                        "description": f"{desc_prefix} grounded in: {req['clean_text']}",
-                        "preconditions": f"System active in module '{req.get('location', 'General')}'.",
-                        "test_steps": f"1. Prepare test data ({data_hint}).\n2. Execute workflow for {req['req_id']}.\n3. Verify system behavior and persisted state.",
-                        "test_data": data_hint,
-                        "expected_result": f"System enforces '{req['clean_text']}' cleanly under {t_type.lower()} conditions.",
+                        "description": f"{angle_title} grounded in: {req['clean_text']}",
+                        "preconditions": prof["precond"],
+                        "test_steps": (
+                            f"1. Open '{loc}' with baseline state ready.\n"
+                            f"2. Execute {t_type.lower()} test using: {specific_data}.\n"
+                            f"3. Verify validation/output aligns strictly with {rid}."
+                        ),
+                        "test_data": specific_data,
+                        "expected_result": expected_str,
                         "actual_result": "",
                         "test_type": t_type,
                         "priority": prio,
                         "execution_status": "Not Run",
                         "needs_clarification": False,
                         "clarification_note": "",
-                        "source_traceability": req["clean_text"],
+                        "source_traceability": req["clean_text"] + (f" | Related: {rel[0]['req_id']}" if rel else ""),
+                        "test_code": (
+                            f"def test_{tc_id.lower()}_{fn_slug}():\n"
+                            f"    # {rid} | {t_type} | Module: {loc}\n"
+                            f"    test_data = {repr(specific_data)}\n"
+                            f"    expected = {repr(expected_str)}\n"
+                            f"    assert test_data and expected\n"
+                        ),
                     })
-                angle_idx += 1
+                attempt += 1
 
-        numbered = self._deduplicate_and_number(updated_cases)
         new_bundle = dict(bundle)
-        new_bundle["test_cases"] = numbered
+        new_bundle["test_cases"] = updated_cases
         return self.recompute_bundle_analytics(new_bundle)
 
+    def regenerate_selected_cases(
+        self, bundle: Dict[str, Any], test_case_ids: List[str]
+    ) -> Dict[str, Any]:
+        """Regenerates selected test cases in-place using FAISS context and alternative testing perspectives."""
+        id_set = {x.strip() for x in test_case_ids if x.strip()}
+        if not id_set:
+            return bundle
+
+        doc_id = bundle.get("doc_id", "")
+        reqs_by_id = {r["req_id"]: r for r in bundle.get("requirements", [])}
+        updated_cases = []
+        alt_types = ["Edge Case", "Integration", "Equivalence Partitioning", "Boundary Value", "Exception Handling", "Negative"]
+
+        for idx, tc in enumerate(bundle.get("test_cases", [])):
+            if tc.get("test_case_id") not in id_set:
+                updated_cases.append(tc)
+                continue
+
+            m_req = re.match(r"^(REQ-\d+)", str(tc.get("requirement_id", "")))
+            rid = m_req.group(1) if m_req else ""
+            req = reqs_by_id.get(rid)
+            if not req:
+                updated_cases.append(tc)
+                continue
+
+            cur_type = tc.get("test_type", "Functional")
+            next_type = next((t for t in alt_types if t != cur_type), "Validation")
+            req_obj = CleanedRequirement(
+                req_id=rid,
+                source_file=req.get("source_file", bundle.get("filename", "")),
+                location=req.get("location", "General"),
+                raw_text=req.get("clean_text", ""),
+                clean_text=req.get("clean_text", ""),
+                content_hash="",
+                category=req.get("category", "Functional"),
+                has_constraints=bool(req.get("has_constraints", False)),
+                has_negative_rule=bool(req.get("has_negative_rule", False)),
+                has_security_context=bool(req.get("has_security_context", False)),
+            )
+            prof = self._extract_clause_profile(req_obj)
+            numbers = re.findall(r"\b\d+(?:\.\d+)?\b", req.get("clean_text", ""))
+            v_data, inv_data, b_data = self._derive_test_data(req.get("clean_text", ""), numbers, prof["domain"])
+            new_data = b_data if next_type == "Boundary Value" else (inv_data if next_type in ("Negative", "Exception Handling") else v_data)
+            retrieved = embeddings_store.retrieve(doc_id, req["clean_text"], top_k=2) if doc_id else []
+            rel_txt = f" | Retrieved: {retrieved[0]['req_id']}" if retrieved else ""
+
+            new_tc = dict(tc)
+            new_tc["title"] = f"{next_type} (Regenerated): {prof['core_cap'][:60]}"
+            new_tc["test_scenario"] = f"Regenerated {next_type.lower()} check for {prof['core_l'][:68]}"
+            new_tc["test_steps"] = (
+                f"1. Initialize '{req.get('location', 'General')}' state.\n"
+                f"2. Run {next_type.lower()} input ({new_data}).\n"
+                f"3. Validate strict conformance with {rid}."
+            )
+            new_tc["test_data"] = new_data
+            new_tc["expected_result"] = f"System enforces {next_type.lower()} outcome cleanly for '{prof['core_l'][:65]}'."
+            new_tc["test_type"] = next_type
+            new_tc["actual_result"] = ""
+            new_tc["execution_status"] = "Not Run"
+            new_tc["source_traceability"] = req["clean_text"] + rel_txt
+            updated_cases.append(new_tc)
+
+        new_bundle = dict(bundle)
+        new_bundle["test_cases"] = updated_cases
+        return self.recompute_bundle_analytics(new_bundle)
+
+    def _qa_validate_test_cases(
+        self, requirements: List[Dict[str, Any]], test_cases: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Validates requirement linkage, executability, measurable assertions, and uncovered requirements."""
+        valid_req_ids = {r.get("req_id", "") for r in requirements}
+        mapped_reqs = set()
+        repaired_count = 0
+        near_duplicates = 0
+        seen_sigs = set()
+
+        for tc in test_cases:
+            m = re.match(r"^(REQ-\d+)", str(tc.get("requirement_id", "")))
+            if m and m.group(1) in valid_req_ids:
+                mapped_reqs.add(m.group(1))
+            elif requirements:
+                repaired_count += 1
+            if not tc.get("test_steps") or not tc.get("expected_result"):
+                repaired_count += 1
+
+            sig = re.sub(r"[^a-z0-9]+", " ", f"{tc.get('test_type','')} {tc.get('test_scenario','')}".lower()).strip()
+            if sig in seen_sigs:
+                near_duplicates += 1
+            seen_sigs.add(sig)
+
+        uncovered = [r.get("req_id", "") for r in requirements if r.get("req_id") not in mapped_reqs and not r.get("is_ambiguous")]
+        return {
+            "validated_cases": len(test_cases),
+            "repaired_count": repaired_count,
+            "near_duplicates_detected": near_duplicates,
+            "uncovered_requirement_ids": uncovered,
+        }
+
     def recompute_bundle_analytics(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
-        """Recomputes test counts, RTM mapping, and quality metrics cleanly after edit/delete/adjust."""
+        """Recomputes test counts, RTM mapping, QA validation report, and quality metrics cleanly after edit/delete/adjust."""
         reqs = bundle.get("requirements", [])
         test_cases = bundle.get("test_cases", [])
         cat_counts: Dict[str, int] = {}
@@ -949,9 +1223,11 @@ Return ONLY a valid JSON array where each object has these exact keys:
         cleaning_stats = new_summary.get("cleaning_stats", {})
         new_summary["total_test_cases_generated"] = len(test_cases)
         new_summary["test_cases_by_category"] = cat_counts
-        new_summary["quality_evaluation"] = self._compute_quality_evaluation(
+        q_eval = self._compute_quality_evaluation(
             reqs, test_cases, rtm, cleaning_stats, oos_items
         )
+        q_eval["qa_validation"] = self._qa_validate_test_cases(reqs, test_cases)
+        new_summary["quality_evaluation"] = q_eval
         updated = dict(bundle)
         updated["summary"] = new_summary
         updated["traceability_matrix"] = rtm
@@ -1167,6 +1443,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
         candidates: List[Dict[str, Any]],
         target_count: Optional[int] = None,
         selected_types: Optional[List[str]] = None,
+        preserve_ids: bool = False,
     ) -> List[Dict[str, Any]]:
         seen_keys = set()
         unique: List[Dict[str, Any]] = []
@@ -1187,15 +1464,30 @@ Return ONLY a valid JSON array where each object has these exact keys:
             unique = unique[: max(1, target_count)]
 
         final: List[Dict[str, Any]] = []
+        used_ids = set()
+        next_auto = 1
         for idx, raw_tc in enumerate(unique, start=1):
             tc = dict(raw_tc)
-            tc_id = f"TC_{idx:03d}"
+            existing_id = str(tc.get("test_case_id", "")).strip()
+            if preserve_ids and existing_id and existing_id not in used_ids:
+                tc_id = existing_id
+            else:
+                while f"TC_{next_auto:03d}" in used_ids:
+                    next_auto += 1
+                tc_id = f"TC_{next_auto:03d}"
+                next_auto += 1
+            used_ids.add(tc_id)
+
             scen = str(tc.get("test_scenario") or tc.get("title") or f"Verify case {idx}").strip()
             req_ref = str(tc.get("requirement_id") or "REQ-001").strip()
             mod_name = str(tc.get("module_name") or "").strip()
             if not mod_name:
                 m = re.search(r"\([^,]+,\s*([^)]+)\)", req_ref)
                 mod_name = m.group(1).strip() if m else "General"
+            src_ref_val = str(tc.get("requirement_source_ref") or "").strip()
+            if not src_ref_val:
+                m_src = re.search(r"\(([^)]+)\)", req_ref)
+                src_ref_val = m_src.group(1).strip() if m_src else mod_name
             title = str(tc.get("title") or scen[:85]).strip()
             expected = str(tc.get("expected_result") or "System completes operation cleanly as specified.").strip()
             steps = str(tc.get("test_steps") or "1. Prepare valid input\n2. Execute action\n3. Verify output").strip()
@@ -1210,6 +1502,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
             fn_slug = re.sub(r"[^a-z0-9]+", "_", scen.lower()).strip("_")[:36] or f"case_{idx}"
             tc["test_case_id"] = tc_id
             tc["requirement_id"] = req_ref
+            tc["requirement_source_ref"] = src_ref_val
             tc["title"] = title
             tc["module_name"] = mod_name
             tc["test_scenario"] = scen
@@ -1251,11 +1544,11 @@ Return ONLY a valid JSON array where each object has these exact keys:
         writer = csv.writer(output)
         writer.writerow([
             "Test Case ID",
-            "Requirement ID / Source Reference",
+            "Requirement ID",
+            "Requirement Source Reference",
             "Test Case Title",
             "Module Name",
             "Test Scenario",
-            "Test Case Description",
             "Preconditions",
             "Test Steps",
             "Test Data",
@@ -1270,11 +1563,11 @@ Return ONLY a valid JSON array where each object has these exact keys:
         for tc in rows:
             writer.writerow([
                 tc.get("test_case_id", ""),
-                tc.get("requirement_id", ""),
+                tc.get("requirement_id", "").split(" ")[0],
+                tc.get("requirement_source_ref") or tc.get("requirement_id", ""),
                 tc.get("title", tc.get("test_scenario", "")),
                 tc.get("module_name", "General"),
                 tc.get("test_scenario", ""),
-                tc.get("description", ""),
                 tc.get("preconditions", ""),
                 tc.get("test_steps", ""),
                 tc.get("test_data", ""),
@@ -1311,7 +1604,8 @@ Return ONLY a valid JSON array where each object has these exact keys:
         ws.title = "Generated Test Cases"
         headers = [
             "Test Case ID",
-            "Requirement ID / Source Reference",
+            "Requirement ID",
+            "Requirement Source Reference",
             "Test Case Title",
             "Module Name",
             "Test Scenario",
@@ -1338,7 +1632,8 @@ Return ONLY a valid JSON array where each object has these exact keys:
         for tc in test_cases:
             ws.append([
                 tc.get("test_case_id", ""),
-                tc.get("requirement_id", ""),
+                tc.get("requirement_id", "").split(" ")[0],
+                tc.get("requirement_source_ref") or tc.get("requirement_id", ""),
                 tc.get("title", tc.get("test_scenario", "")),
                 tc.get("module_name", "General"),
                 tc.get("test_scenario", ""),
@@ -1359,7 +1654,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
                 cell.alignment = cell_align
                 cell.border = thin_border
 
-        col_widths = [12, 26, 30, 22, 34, 26, 40, 28, 38, 22, 18, 12, 16, 16, 40]
+        col_widths = [12, 14, 30, 30, 22, 34, 26, 40, 28, 38, 22, 18, 12, 16, 16, 40]
         for idx, width in enumerate(col_widths, start=1):
             ws.column_dimensions[get_column_letter(idx)].width = width
         ws.freeze_panes = "A2"

@@ -345,12 +345,18 @@ export const api = {
       delta?: number;
       target_count?: number;
       keep_ids?: string[];
+      remove_ids?: string[];
       command?: string;
     }
   ) =>
     request<RagPipelineResult>(`/rag/adjust/${docId}`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  regenerateSelectedRagTestCases: (docId: string, testCaseIds: string[]) =>
+    request<RagPipelineResult>(`/rag/runs/${docId}/testcases/regenerate-selected`, {
+      method: 'POST',
+      body: JSON.stringify({ test_case_ids: testCaseIds }),
     }),
   regenerateRagRun: (
     docId: string,

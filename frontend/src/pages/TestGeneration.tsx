@@ -66,6 +66,7 @@ const ALL_TEST_TYPES = [
   'Integration',
   'Security',
   'Exception Handling',
+  'Non-functional',
   'Edge Case',
 ];
 
@@ -188,6 +189,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
       if (autoLoadLatest && runs && runs.length > 0 && !result) {
         const latest = await api.getRagRun(runs[0].doc_id);
         setResult(latest);
+        setCustomCountInput(String(latest.test_cases.length));
       }
     } catch {
       // ignore if empty on initial startup
@@ -249,7 +251,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
 
   const parsedTargetCount = (): number | undefined => {
     const val = parseInt(desiredCount, 10);
-    return Number.isFinite(val) && val > 0 ? Math.min(100, val) : undefined;
+    return Number.isFinite(val) && val > 0 ? Math.min(200, val) : undefined;
   };
 
   const runGeneration = async (fileToProcess: File, jumpToTestCases = true) => {
@@ -369,9 +371,11 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     delta?: number;
     target_count?: number;
     keep_ids?: string[];
+    remove_ids?: string[];
     command?: string;
   }) => {
     if (!result) return;
+    const prevCount = result.test_cases.length;
     try {
       setIsAdjusting(true);
       setErrorMsg(null);
@@ -380,11 +384,43 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         keep_ids: payload.keep_ids ?? (selectedTcIds.length > 0 ? selectedTcIds : undefined),
       });
       setResult(updated);
+      setCustomCountInput(String(updated.test_cases.length));
       if (payload.command) setAdjustInput('');
       await loadRecentRuns(false);
-      showToast(`Test suite updated to ${updated.test_cases.length} test cases.`);
+      const diff = updated.test_cases.length - prevCount;
+      if (diff > 0) {
+        showToast(
+          `Added ${diff} unique test case(s) preserving existing ${prevCount}; total is now ${updated.test_cases.length}.`
+        );
+      } else if (diff < 0) {
+        showToast(
+          `Reduced test suite from ${prevCount} to ${updated.test_cases.length} while preserving requirement coverage.`
+        );
+      } else {
+        showToast(`Test suite count verified at ${updated.test_cases.length} test cases.`);
+      }
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to adjust test case quantity.');
+    } finally {
+      setIsAdjusting(false);
+    }
+  };
+
+  const handleRegenerateSelected = async () => {
+    if (!result) return;
+    if (selectedTcIds.length === 0) {
+      await handleRegenerateCurrent();
+      return;
+    }
+    try {
+      setIsAdjusting(true);
+      setErrorMsg(null);
+      const updated = await api.regenerateSelectedRagTestCases(result.doc_id, selectedTcIds);
+      setResult(updated);
+      await loadRecentRuns(false);
+      showToast(`Regenerated ${selectedTcIds.length} selected test case(s) with alternate RAG perspectives.`);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Failed to regenerate selected test cases.');
     } finally {
       setIsAdjusting(false);
     }
@@ -1123,7 +1159,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                     <input
                       type="number"
                       min={1}
-                      max={100}
+                      max={200}
                       value={customCountInput}
                       onChange={(e) => {
                         setCustomCountInput(e.target.value);
@@ -1136,7 +1172,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                         type="button"
                         disabled={isAdjusting}
                         onClick={() => {
-                          const target = Math.max(1, Math.min(100, parseInt(customCountInput, 10) || 10));
+                          const target = Math.max(1, Math.min(200, parseInt(customCountInput, 10) || 10));
                           handleAdjust({ action: 'set', target_count: target });
                         }}
                         className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-40"
@@ -1418,66 +1454,138 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         {activeTab === 'testcases' &&
           (result ? (
             <div className="space-y-5">
-              {/* Top Quantity Adjust & Search Bar */}
-              <div className="saas-card p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-lg font-extrabold text-slate-900">
-                      Generated Test Cases ({testCases.length})
-                    </h2>
-                    <p className="text-xs text-slate-500">
-                      Search, filter, sort, edit details/status, delete rows, dynamically scale quantity, or export selected cases.
-                    </p>
+              {/* Colourful Interactive Quantity Control Panel */}
+              <div className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-violet-50/90 to-fuchsia-50/70 p-5 shadow-sm space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-violet-700">
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      Intelligent Quantity Control &amp; Coverage Manager
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <div className="px-3.5 py-2 rounded-xl bg-white border border-indigo-200 shadow-sm">
+                        <span className="text-[11px] font-semibold text-slate-500 block">
+                          Current Test Cases
+                        </span>
+                        <span className="text-xl font-extrabold text-[#0f172a]">
+                          {testCases.length}
+                        </span>
+                      </div>
+
+                      <div className="px-3.5 py-1.5 rounded-xl bg-white border border-violet-200 shadow-sm flex items-center gap-2.5">
+                        <div>
+                          <label
+                            htmlFor="target-tc-input"
+                            className="text-[11px] font-semibold text-violet-700 block"
+                          >
+                            Target Test Cases
+                          </label>
+                          <input
+                            id="target-tc-input"
+                            type="number"
+                            min={1}
+                            max={200}
+                            value={customCountInput}
+                            onChange={(e) => setCustomCountInput(e.target.value)}
+                            className="w-24 font-extrabold text-lg text-violet-900 bg-transparent focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {[30, 55, 75, 100].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setCustomCountInput(String(preset))}
+                              className="px-2 py-1 rounded-lg text-[11px] font-bold bg-violet-100 hover:bg-violet-200 text-violet-800"
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
+                  {/* 5 Colorful Action Buttons */}
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => handleAdjust({ action: 'decrease', delta: 3 })}
+                      disabled={isAdjusting || testCases.length >= 200}
+                      onClick={() => {
+                        const target = parseInt(customCountInput, 10);
+                        if (Number.isFinite(target) && target > testCases.length) {
+                          handleAdjust({ action: 'set', target_count: Math.min(200, target) });
+                        } else {
+                          handleAdjust({ action: 'increase', delta: 5 });
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:brightness-105 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-45"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Increase Test Cases
+                    </button>
+
+                    <button
+                      type="button"
                       disabled={isAdjusting || testCases.length <= 1}
-                      className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+                      onClick={() => {
+                        const target = parseInt(customCountInput, 10);
+                        if (Number.isFinite(target) && target >= 1 && target < testCases.length) {
+                          handleAdjust({ action: 'set', target_count: target });
+                        } else {
+                          handleAdjust({ action: 'decrease', delta: 5 });
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:brightness-105 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-45"
                     >
-                      <Minus className="w-3.5 h-3.5" /> -3
+                      <Minus className="w-3.5 h-3.5" /> Decrease Test Cases
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => handleAdjust({ action: 'decrease', delta: 1 })}
-                      disabled={isAdjusting || testCases.length <= 1}
-                      className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                      disabled={isAdjusting || testCases.length >= 200}
+                      onClick={() => {
+                        const target = parseInt(customCountInput, 10);
+                        const addDelta =
+                          Number.isFinite(target) && target > testCases.length
+                            ? target - testCases.length
+                            : 10;
+                        handleAdjust({ action: 'increase', delta: addDelta });
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:brightness-105 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-45"
                     >
-                      -1
+                      <Sparkles className="w-3.5 h-3.5" /> Generate Additional
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => handleAdjust({ action: 'increase', delta: 1 })}
-                      disabled={isAdjusting || testCases.length >= 100}
-                      className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold disabled:opacity-40"
+                      onClick={handleRegenerateSelected}
+                      disabled={isProcessing || isAdjusting}
+                      className="px-3.5 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-45"
                     >
-                      +1
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 ${isProcessing || isAdjusting ? 'animate-spin' : ''}`}
+                      />
+                      <span>
+                        {selectedTcIds.length > 0
+                          ? `Regenerate Selected (${selectedTcIds.length})`
+                          : 'Regenerate All'}
+                      </span>
                     </button>
+
                     <button
                       type="button"
-                      onClick={() => handleAdjust({ action: 'increase', delta: 3 })}
-                      disabled={isAdjusting || testCases.length >= 100}
-                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-40"
+                      disabled={isAdjusting || selectedTcIds.length === 0}
+                      onClick={handleBulkDeleteCases}
+                      className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 hover:brightness-105 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-40"
                     >
-                      <Plus className="w-3.5 h-3.5" /> +3
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRegenerateCurrent()}
-                      disabled={isProcessing}
-                      className="px-3 py-1.5 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${isProcessing ? 'animate-spin' : ''}`} />
-                      Regenerate
+                      <Trash2 className="w-3.5 h-3.5" /> Remove Selected ({selectedTcIds.length})
                     </button>
                   </div>
                 </div>
 
                 {/* Natural language command + Filters + Sort */}
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-                  <div className="lg:col-span-4 flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 pt-2 border-t border-indigo-200/70">
+                  <div className="lg:col-span-4 flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-indigo-200/80">
                     <Search className="w-4 h-4 text-slate-400 shrink-0" />
                     <input
                       type="text"
@@ -1498,7 +1606,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                         setCategoryFilter(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800"
+                      className="px-3 py-2 rounded-xl bg-white border border-indigo-200/80 text-xs font-medium text-slate-800"
                     >
                       <option value="all">All Types ({testCases.length})</option>
                       {Object.entries(result.summary.test_cases_by_category).map(([cat, cnt]) => (
@@ -1514,7 +1622,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                         setPriorityFilter(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800"
+                      className="px-3 py-2 rounded-xl bg-white border border-indigo-200/80 text-xs font-medium text-slate-800"
                     >
                       <option value="all">All Priorities</option>
                       <option value="High">High</option>
@@ -1528,7 +1636,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                         setStatusFilter(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800"
+                      className="px-3 py-2 rounded-xl bg-white border border-indigo-200/80 text-xs font-medium text-slate-800"
                     >
                       <option value="all">All Statuses</option>
                       <option value="Not Run">Not Run</option>
@@ -1540,7 +1648,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                     <select
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as any)}
-                      className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-800"
+                      className="px-3 py-2 rounded-xl bg-white border border-indigo-200/80 text-xs font-medium text-slate-800"
                     >
                       <option value="id">Sort: TC ID</option>
                       <option value="priority">Sort: Priority</option>
@@ -1560,8 +1668,8 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                         type="text"
                         value={adjustInput}
                         onChange={(e) => setAdjustInput(e.target.value)}
-                        placeholder="e.g. 'increase to 30' or 'decrease to 10'"
-                        className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900"
+                        placeholder="Command (e.g. 'set 100', 'reduce to 30')..."
+                        className="flex-1 px-3 py-2 rounded-xl bg-white border border-indigo-200/80 text-xs text-slate-900"
                       />
                       <button
                         type="submit"

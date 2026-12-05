@@ -142,15 +142,16 @@ class GenerateTestsRequest(BaseModel):
 class AdjustTestsRequest(BaseModel):
     command: Optional[str] = ""
     action: Optional[str] = None # "increase", "decrease", "set"
-    delta: int = Field(default=3, ge=1, le=100)
-    target_count: Optional[int] = Field(default=None, ge=1, le=100)
+    delta: int = Field(default=3, ge=1, le=200)
+    target_count: Optional[int] = Field(default=None, ge=1, le=200)
     keep_ids: Optional[List[str]] = None
+    remove_ids: Optional[List[str]] = None
     types: List[str] = ["positive", "boundary", "negative", "exception", "regression"]
 
 class RagTextGenerateRequest(BaseModel):
     title: Optional[str] = "pasted_requirements.txt"
     requirements_text: str = Field(..., min_length=5)
-    target_count: Optional[int] = Field(default=None, ge=1, le=100)
+    target_count: Optional[int] = Field(default=None, ge=1, le=200)
     selected_types: Optional[List[str]] = None
 
 class RagTestCaseUpdateRequest(BaseModel):
@@ -170,8 +171,11 @@ class RagTestCaseUpdateRequest(BaseModel):
 class RagBulkDeleteRequest(BaseModel):
     test_case_ids: List[str] = Field(..., min_length=1)
 
+class RagRegenerateSelectedRequest(BaseModel):
+    test_case_ids: List[str] = Field(..., min_length=1)
+
 class RagRegenerateRequest(BaseModel):
-    target_count: Optional[int] = Field(default=None, ge=1, le=100)
+    target_count: Optional[int] = Field(default=None, ge=1, le=200)
     selected_req_ids: Optional[List[str]] = None
     selected_types: Optional[List[str]] = None
 

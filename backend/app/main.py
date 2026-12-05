@@ -28,7 +28,8 @@ from backend.app.schemas import (
     TestRunResponse, TestResultResponse,
     PatchResponse, GenerateTestsRequest, AdjustTestsRequest, GeneratePatchRequest,
     SettingsUpdate, EvaluationMetricItem,
-    RagTextGenerateRequest, RagTestCaseUpdateRequest, RagBulkDeleteRequest, RagRegenerateRequest,
+    RagTextGenerateRequest, RagTestCaseUpdateRequest, RagBulkDeleteRequest,
+    RagRegenerateSelectedRequest, RagRegenerateRequest,
 )
 from backend.app.doc_parser import extract_text_from_upload, DocumentParseError
 from backend.app.rag_pipeline import rag_pipeline
@@ -573,14 +574,14 @@ def _persist_generated_tests(project_id: str, p_root: Path, generated: List[Dict
 def _resolve_adjusted_count(current_count: int, body: AdjustTestsRequest) -> tuple[int, str]:
     """Determines new target test count and action label from button action or natural language command."""
     if body.target_count is not None:
-        new_count = max(1, min(body.target_count, 100))
+        new_count = max(1, min(body.target_count, 200))
         action = "increase" if new_count > current_count else ("decrease" if new_count < current_count else "set")
         return new_count, action
 
     if body.action in ("increase", "decrease"):
-        delta = max(1, min(body.delta, 100))
+        delta = max(1, min(body.delta, 200))
         if body.action == "increase":
-            return min(100, max(1, current_count) + delta), "increase"
+            return min(200, max(1, current_count) + delta), "increase"
         return max(1, current_count - delta), "decrease"
 
     cmd = (body.command or "").strip().lower()
@@ -596,11 +597,11 @@ def _resolve_adjusted_count(current_count: int, body: AdjustTestsRequest) -> tup
     if is_inc and not is_dec:
         if explicit_num is not None:
             if any(p in cmd for p in ("to ", "total", "make it", "give me", "want ")):
-                new_count = max(current_count + 1, min(100, explicit_num))
+                new_count = max(current_count + 1, min(200, explicit_num))
             else:
-                new_count = min(100, current_count + explicit_num)
+                new_count = min(200, current_count + explicit_num)
         else:
-            new_count = min(100, current_count + body.delta)
+            new_count = min(200, current_count + body.delta)
         return new_count, "increase"
 
     if is_dec and not is_inc:
@@ -614,12 +615,12 @@ def _resolve_adjusted_count(current_count: int, body: AdjustTestsRequest) -> tup
         return new_count, "decrease"
 
     if explicit_num is not None:
-        new_count = max(1, min(50, explicit_num))
+        new_count = max(1, min(200, explicit_num))
         action = "increase" if new_count > current_count else ("decrease" if new_count < current_count else "set")
         return new_count, action
 
-    # Default fallback if ambiguous command: add 3 more
-    return min(50, current_count + body.delta), "increase"
+    # Default fallback if ambiguous command: add delta more
+    return min(200, current_count + body.delta), "increase"
 
 
 @app.post("/api/projects/{project_id}/generate-tests", response_model=List[TestCaseResponse])
@@ -1272,7 +1273,7 @@ def search_rag_run(doc_id: str, query: str = Query(..., min_length=1), top_k: in
 def adjust_rag_run(
     doc_id: str,
     action: Optional[str] = Query(default=None),
-    delta: int = Query(default=3, ge=1, le=100),
+    delta: int = Query(default=3, ge=1, le=200),
     body: Optional[AdjustTestsRequest] = None,
 ):
     """Increases, decreases, or sets generated test cases for a processed document bundle."""
@@ -1292,7 +1293,17 @@ def adjust_rag_run(
         delta=effective_delta,
         target_count=new_count,
         keep_ids=req_body.keep_ids,
+        remove_ids=req_body.remove_ids,
     )
+    _save_rag_bundle(doc_id, updated)
+    return updated
+
+
+@app.post("/api/rag/runs/{doc_id}/testcases/regenerate-selected")
+def regenerate_selected_rag_testcases(doc_id: str, body: RagRegenerateSelectedRequest):
+    """Regenerates selected test cases in-place using FAISS context and alternate testing perspectives."""
+    bundle = _load_rag_bundle(doc_id)
+    updated = rag_pipeline.regenerate_selected_cases(bundle, body.test_case_ids)
     _save_rag_bundle(doc_id, updated)
     return updated
 
