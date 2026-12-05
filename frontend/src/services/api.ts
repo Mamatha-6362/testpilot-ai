@@ -10,7 +10,8 @@ import {
   EvaluationMetric,
   AppSettings,
   RagPipelineResult,
-  RagRunSummaryItem
+  RagRunSummaryItem,
+  RagGeneratedTestCase,
 } from '../types';
 
 const API_BASE = '/api';
@@ -264,12 +265,23 @@ export const api = {
   exportUrl: (projectId: string, format: 'json' | 'csv' | 'pytest') =>
     `${API_BASE}/projects/${projectId}/export/${format}`,
 
-  // Zero-Prompt RAG Document -> Test Case Pipeline
-  generateFromDocument: async (file: File, targetCount?: number): Promise<RagPipelineResult> => {
+  // Zero-Prompt & Configurable RAG Document / Text -> Test Case Pipeline
+  generateFromDocument: async (
+    file: File,
+    targetCount?: number,
+    selectedReqIds?: string[],
+    selectedTypes?: string[]
+  ): Promise<RagPipelineResult> => {
     const formData = new FormData();
     formData.append('file', file);
     if (targetCount !== undefined) {
       formData.append('target_count', String(targetCount));
+    }
+    if (selectedReqIds && selectedReqIds.length > 0) {
+      formData.append('selected_req_ids', JSON.stringify(selectedReqIds));
+    }
+    if (selectedTypes && selectedTypes.length > 0) {
+      formData.append('selected_types', JSON.stringify(selectedTypes));
     }
     const res = await fetchWithRetry(`${API_BASE}/rag/generate`, {
       method: 'POST',
@@ -287,10 +299,27 @@ export const api = {
     }
     return res.json();
   },
-  ragExportUrl: (docId: string, format: 'xlsx' | 'csv' | 'json') =>
-    `${API_BASE}/rag/export/${docId}/${format}`,
+  generateFromText: (payload: {
+    title?: string;
+    requirements_text: string;
+    target_count?: number;
+    selected_types?: string[];
+  }) =>
+    request<RagPipelineResult>('/rag/generate-text', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  ragExportUrl: (docId: string, format: 'xlsx' | 'csv' | 'pdf' | 'docx' | 'json', selectedIds?: string[]) => {
+    const base = `${API_BASE}/rag/export/${docId}/${format}`;
+    if (selectedIds && selectedIds.length > 0) {
+      return `${base}?selected_ids=${encodeURIComponent(selectedIds.join(','))}`;
+    }
+    return base;
+  },
   getRagRuns: () => request<RagRunSummaryItem[]>('/rag/runs'),
   getRagRun: (docId: string) => request<RagPipelineResult>(`/rag/runs/${docId}`),
+  deleteRagRun: (docId: string) =>
+    request<{ status: string; doc_id: string }>(`/rag/runs/${docId}`, { method: 'DELETE' }),
   searchRagRun: (docId: string, query: string, topK = 6) =>
     request<{
       doc_id: string;
@@ -311,10 +340,42 @@ export const api = {
     }),
   adjustRagRun: (
     docId: string,
-    payload: { action?: 'increase' | 'decrease'; delta?: number; command?: string }
+    payload: {
+      action?: 'increase' | 'decrease' | 'set';
+      delta?: number;
+      target_count?: number;
+      keep_ids?: string[];
+      command?: string;
+    }
   ) =>
     request<RagPipelineResult>(`/rag/adjust/${docId}`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  regenerateRagRun: (
+    docId: string,
+    payload: { target_count?: number; selected_req_ids?: string[]; selected_types?: string[] } = {}
+  ) =>
+    request<RagPipelineResult>(`/rag/runs/${docId}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateRagTestCase: (
+    docId: string,
+    tcId: string,
+    payload: Partial<RagGeneratedTestCase>
+  ) =>
+    request<RagPipelineResult>(`/rag/runs/${docId}/testcases/${encodeURIComponent(tcId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteRagTestCase: (docId: string, tcId: string) =>
+    request<RagPipelineResult>(`/rag/runs/${docId}/testcases/${encodeURIComponent(tcId)}`, {
+      method: 'DELETE',
+    }),
+  bulkDeleteRagTestCases: (docId: string, testCaseIds: string[]) =>
+    request<RagPipelineResult>(`/rag/runs/${docId}/testcases/bulk-delete`, {
+      method: 'POST',
+      body: JSON.stringify({ test_case_ids: testCaseIds }),
     }),
 };

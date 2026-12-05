@@ -27,7 +27,8 @@ from backend.app.schemas import (
     TestCaseCreate, TestCaseUpdate, TestCaseResponse,
     TestRunResponse, TestResultResponse,
     PatchResponse, GenerateTestsRequest, AdjustTestsRequest, GeneratePatchRequest,
-    SettingsUpdate, EvaluationMetricItem
+    SettingsUpdate, EvaluationMetricItem,
+    RagTextGenerateRequest, RagTestCaseUpdateRequest, RagBulkDeleteRequest, RagRegenerateRequest,
 )
 from backend.app.doc_parser import extract_text_from_upload, DocumentParseError
 from backend.app.rag_pipeline import rag_pipeline
@@ -572,14 +573,14 @@ def _persist_generated_tests(project_id: str, p_root: Path, generated: List[Dict
 def _resolve_adjusted_count(current_count: int, body: AdjustTestsRequest) -> tuple[int, str]:
     """Determines new target test count and action label from button action or natural language command."""
     if body.target_count is not None:
-        new_count = max(1, min(body.target_count, 50))
+        new_count = max(1, min(body.target_count, 100))
         action = "increase" if new_count > current_count else ("decrease" if new_count < current_count else "set")
         return new_count, action
 
     if body.action in ("increase", "decrease"):
-        delta = max(1, min(body.delta, 25))
+        delta = max(1, min(body.delta, 100))
         if body.action == "increase":
-            return min(50, max(1, current_count) + delta), "increase"
+            return min(100, max(1, current_count) + delta), "increase"
         return max(1, current_count - delta), "decrease"
 
     cmd = (body.command or "").strip().lower()
@@ -595,11 +596,11 @@ def _resolve_adjusted_count(current_count: int, body: AdjustTestsRequest) -> tup
     if is_inc and not is_dec:
         if explicit_num is not None:
             if any(p in cmd for p in ("to ", "total", "make it", "give me", "want ")):
-                new_count = max(current_count + 1, min(50, explicit_num))
+                new_count = max(current_count + 1, min(100, explicit_num))
             else:
-                new_count = min(50, current_count + explicit_num)
+                new_count = min(100, current_count + explicit_num)
         else:
-            new_count = min(50, current_count + body.delta)
+            new_count = min(100, current_count + body.delta)
         return new_count, "increase"
 
     if is_dec and not is_inc:
@@ -1133,10 +1134,26 @@ def _load_rag_bundle(doc_id: str) -> Dict[str, Any]:
     return bundle
 
 
+def _parse_optional_csv_or_json_list(raw: Optional[str]) -> Optional[List[str]]:
+    if not raw or not raw.strip():
+        return None
+    stripped = raw.strip()
+    if stripped.startswith("["):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, list):
+                return [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    return [p.strip() for p in stripped.split(",") if p.strip()]
+
+
 @app.post("/api/rag/generate")
 async def rag_generate_from_document(
     file: UploadFile = File(...),
     target_count: Optional[int] = Form(default=None),
+    selected_req_ids: Optional[str] = Form(default=None),
+    selected_types: Optional[str] = Form(default=None),
 ):
     """
     Zero-prompt RAG pipeline:
@@ -1156,6 +1173,8 @@ async def rag_generate_from_document(
             filename=file.filename,
             raw_bytes=raw_bytes,
             target_count=target_count,
+            selected_req_ids=_parse_optional_csv_or_json_list(selected_req_ids),
+            selected_types=_parse_optional_csv_or_json_list(selected_types),
         )
     except DocumentParseError as parse_err:
         logger.warning("Document parse error for '%s': %s", file.filename, parse_err)
@@ -1165,6 +1184,30 @@ async def rag_generate_from_document(
         raise HTTPException(status_code=400, detail=str(val_err))
     except Exception as exc:
         logger.exception("Unexpected RAG pipeline failure for '%s'", file.filename)
+        raise HTTPException(status_code=500, detail=f"RAG pipeline processing error: {exc}")
+
+    _save_rag_bundle(bundle["doc_id"], bundle)
+    return bundle
+
+
+@app.post("/api/rag/generate-text")
+def rag_generate_from_pasted_text(body: RagTextGenerateRequest):
+    """Runs the full RAG pipeline directly from pasted software requirements text."""
+    title = (body.title or "pasted_requirements.txt").strip()
+    if "." not in title:
+        title = f"{title}.txt"
+    raw_bytes = body.requirements_text.encode("utf-8")
+    try:
+        bundle = rag_pipeline.process_and_generate(
+            filename=title,
+            raw_bytes=raw_bytes,
+            target_count=body.target_count,
+            selected_types=body.selected_types,
+        )
+    except (DocumentParseError, ValueError) as val_err:
+        raise HTTPException(status_code=400, detail=str(val_err))
+    except Exception as exc:
+        logger.exception("Unexpected RAG text pipeline failure")
         raise HTTPException(status_code=500, detail=f"RAG pipeline processing error: {exc}")
 
     _save_rag_bundle(bundle["doc_id"], bundle)
@@ -1229,10 +1272,10 @@ def search_rag_run(doc_id: str, query: str = Query(..., min_length=1), top_k: in
 def adjust_rag_run(
     doc_id: str,
     action: Optional[str] = Query(default=None),
-    delta: int = Query(default=3, ge=1, le=20),
+    delta: int = Query(default=3, ge=1, le=100),
     body: Optional[AdjustTestsRequest] = None,
 ):
-    """Increases or decreases generated test cases for a processed document bundle via buttons or natural language."""
+    """Increases, decreases, or sets generated test cases for a processed document bundle."""
     bundle = _load_rag_bundle(doc_id)
     current_count = len(bundle.get("test_cases", []))
     req_body = body or AdjustTestsRequest(action=action, delta=delta)
@@ -1243,40 +1286,189 @@ def adjust_rag_run(
 
     new_count, resolved_action = _resolve_adjusted_count(current_count, req_body)
     effective_delta = abs(new_count - current_count) or 1
-    updated = rag_pipeline.adjust_bundle_count(bundle, action=resolved_action, delta=effective_delta)
+    updated = rag_pipeline.adjust_bundle_count(
+        bundle,
+        action=resolved_action,
+        delta=effective_delta,
+        target_count=new_count,
+        keep_ids=req_body.keep_ids,
+    )
     _save_rag_bundle(doc_id, updated)
     return updated
 
 
+@app.post("/api/rag/runs/{doc_id}/regenerate")
+def regenerate_rag_run(doc_id: str, body: Optional[RagRegenerateRequest] = None):
+    """Regenerates test cases from persisted SRS text/requirements with optional filters & target quantity."""
+    from backend.app.embeddings_store import embeddings_store
+    from backend.app.data_cleaner import CleanedRequirement
+
+    bundle = _load_rag_bundle(doc_id)
+    reqs = [
+        CleanedRequirement(
+            req_id=r["req_id"],
+            source_file=r.get("source_file", bundle.get("filename", "")),
+            location=r.get("location", "General"),
+            raw_text=r.get("clean_text", ""),
+            clean_text=r.get("clean_text", ""),
+            content_hash="",
+            category=r.get("category", "Functional"),
+            has_constraints=bool(r.get("has_constraints", False)),
+            has_negative_rule=bool(r.get("has_negative_rule", False)),
+            has_security_context=bool(r.get("has_security_context", False)),
+            is_ambiguous=bool(r.get("is_ambiguous", False)),
+            ambiguity_reason=r.get("ambiguity_reason", ""),
+            importance_score=float(r.get("importance_score", 0.5)),
+        )
+        for r in bundle.get("requirements", [])
+    ]
+    if not reqs:
+        raise HTTPException(status_code=400, detail="No extracted requirements available to regenerate.")
+
+    if doc_id not in embeddings_store.indices:
+        embeddings_store.build_index(doc_id, reqs)
+
+    target_reqs = reqs
+    if body and body.selected_req_ids:
+        wanted = {x.strip() for x in body.selected_req_ids if x.strip()}
+        filtered = [r for r in reqs if r.req_id in wanted]
+        if filtered:
+            target_reqs = filtered
+
+    new_cases = rag_pipeline._generate_from_rag_context(
+        doc_id=doc_id,
+        requirements=target_reqs,
+        target_count=body.target_count if body else None,
+        selected_types=body.selected_types if body else None,
+    )
+    if body and body.target_count and len(new_cases) < body.target_count:
+        tmp_bundle = dict(bundle)
+        tmp_bundle["test_cases"] = new_cases
+        tmp_bundle = rag_pipeline.adjust_bundle_count(tmp_bundle, action="set", target_count=body.target_count)
+        new_cases = tmp_bundle["test_cases"]
+
+    updated = dict(bundle)
+    updated["test_cases"] = new_cases
+    updated = rag_pipeline.recompute_bundle_analytics(updated)
+    _save_rag_bundle(doc_id, updated)
+    return updated
+
+
+@app.patch("/api/rag/runs/{doc_id}/testcases/{tc_id}")
+def update_rag_testcase(doc_id: str, tc_id: str, body: RagTestCaseUpdateRequest):
+    """Updates fields (title, steps, expected/actual result, priority, status, etc.) of a generated test case."""
+    bundle = _load_rag_bundle(doc_id)
+    cases = list(bundle.get("test_cases", []))
+    target_idx = next((i for i, tc in enumerate(cases) if tc.get("test_case_id") == tc_id), None)
+    if target_idx is None:
+        raise HTTPException(status_code=404, detail=f"Test case '{tc_id}' not found in run '{doc_id}'.")
+
+    tc = dict(cases[target_idx])
+    updates = body.model_dump(exclude_unset=True)
+    for k, v in updates.items():
+        if v is not None:
+            tc[k] = v
+    cases[target_idx] = tc
+
+    updated = dict(bundle)
+    updated["test_cases"] = cases
+    updated = rag_pipeline.recompute_bundle_analytics(updated)
+    _save_rag_bundle(doc_id, updated)
+    return updated
+
+
+@app.delete("/api/rag/runs/{doc_id}/testcases/{tc_id}")
+def delete_rag_testcase(doc_id: str, tc_id: str):
+    """Deletes a single generated test case and recomputes RTM/coverage."""
+    bundle = _load_rag_bundle(doc_id)
+    cases = list(bundle.get("test_cases", []))
+    remaining = [tc for tc in cases if tc.get("test_case_id") != tc_id]
+    if len(remaining) == len(cases):
+        raise HTTPException(status_code=404, detail=f"Test case '{tc_id}' not found.")
+
+    updated = dict(bundle)
+    updated["test_cases"] = remaining
+    updated = rag_pipeline.recompute_bundle_analytics(updated)
+    _save_rag_bundle(doc_id, updated)
+    return updated
+
+
+@app.post("/api/rag/runs/{doc_id}/testcases/bulk-delete")
+def bulk_delete_rag_testcases(doc_id: str, body: RagBulkDeleteRequest):
+    """Deletes multiple selected test cases and updates analytics."""
+    bundle = _load_rag_bundle(doc_id)
+    drop_set = {x.strip() for x in body.test_case_ids if x.strip()}
+    remaining = [tc for tc in bundle.get("test_cases", []) if tc.get("test_case_id") not in drop_set]
+    updated = dict(bundle)
+    updated["test_cases"] = remaining
+    updated = rag_pipeline.recompute_bundle_analytics(updated)
+    _save_rag_bundle(doc_id, updated)
+    return updated
+
+
+@app.delete("/api/rag/runs/{doc_id}")
+def delete_rag_run(doc_id: str):
+    """Removes a saved SRS generation session from SQLite and disk."""
+    _rag_results_cache.pop(doc_id, None)
+    file_path = RAG_RUNS_DIR / f"{doc_id}.json"
+    if file_path.exists():
+        file_path.unlink(missing_ok=True)
+    with get_db() as conn:
+        conn.execute("DELETE FROM rag_runs WHERE doc_id = ?", (doc_id,))
+    return {"status": "deleted", "doc_id": doc_id}
+
+
 @app.get("/api/rag/export/{doc_id}/{export_format}")
-def export_rag_results(doc_id: str, export_format: str):
-    """Downloads generated test cases as Excel (.xlsx) or CSV (.csv)."""
+def export_rag_results(
+    doc_id: str,
+    export_format: str,
+    selected_ids: Optional[str] = Query(default=None, description="Comma-separated Test Case IDs to export"),
+):
+    """Downloads generated test cases (all or selected) as Excel (.xlsx), CSV (.csv), PDF (.pdf), Word (.docx), or JSON."""
     bundle = _load_rag_bundle(doc_id)
     base_name = Path(bundle.get("filename", "requirements")).stem
     fmt = export_format.lower()
+    subset_ids = _parse_optional_csv_or_json_list(selected_ids)
 
     if fmt in ("xlsx", "excel"):
-        xlsx_bytes = rag_pipeline.export_excel_bytes(bundle)
+        xlsx_bytes = rag_pipeline.export_excel_bytes(bundle, subset_ids=subset_ids)
         return Response(
             content=xlsx_bytes,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.xlsx"'},
         )
     if fmt == "csv":
-        csv_bytes = rag_pipeline.export_csv_bytes(bundle.get("test_cases", []))
+        csv_bytes = rag_pipeline.export_csv_bytes(bundle.get("test_cases", []), subset_ids=subset_ids)
         return Response(
             content=csv_bytes,
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.csv"'},
         )
-    if fmt == "json":
+    if fmt == "pdf":
+        pdf_bytes = rag_pipeline.export_pdf_bytes(bundle, subset_ids=subset_ids)
         return Response(
-            content=json.dumps(bundle, indent=2),
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.pdf"'},
+        )
+    if fmt in ("docx", "word"):
+        docx_bytes = rag_pipeline.export_docx_bytes(bundle, subset_ids=subset_ids)
+        return Response(
+            content=docx_bytes,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.docx"'},
+        )
+    if fmt == "json":
+        export_bundle = dict(bundle)
+        if subset_ids:
+            export_bundle["test_cases"] = rag_pipeline._filter_cases_subset(bundle.get("test_cases", []), subset_ids)
+        return Response(
+            content=json.dumps(export_bundle, indent=2),
             media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="{base_name}_test_cases.json"'},
         )
 
-    raise HTTPException(status_code=400, detail="Unsupported export format. Use 'xlsx' or 'csv'.")
+    raise HTTPException(status_code=400, detail="Unsupported export format. Use 'xlsx', 'csv', 'pdf', 'docx', or 'json'.")
 
 
 # --- Frontend Static Files Serving ---

@@ -142,9 +142,38 @@ class GenerateTestsRequest(BaseModel):
 class AdjustTestsRequest(BaseModel):
     command: Optional[str] = ""
     action: Optional[str] = None # "increase", "decrease", "set"
-    delta: int = Field(default=3, ge=1, le=25)
-    target_count: Optional[int] = Field(default=None, ge=1, le=50)
+    delta: int = Field(default=3, ge=1, le=100)
+    target_count: Optional[int] = Field(default=None, ge=1, le=100)
+    keep_ids: Optional[List[str]] = None
     types: List[str] = ["positive", "boundary", "negative", "exception", "regression"]
+
+class RagTextGenerateRequest(BaseModel):
+    title: Optional[str] = "pasted_requirements.txt"
+    requirements_text: str = Field(..., min_length=5)
+    target_count: Optional[int] = Field(default=None, ge=1, le=100)
+    selected_types: Optional[List[str]] = None
+
+class RagTestCaseUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    module_name: Optional[str] = None
+    test_scenario: Optional[str] = None
+    description: Optional[str] = None
+    preconditions: Optional[str] = None
+    test_data: Optional[str] = None
+    test_steps: Optional[str] = None
+    expected_result: Optional[str] = None
+    actual_result: Optional[str] = None
+    priority: Optional[str] = None
+    test_type: Optional[str] = None
+    execution_status: Optional[str] = None
+
+class RagBulkDeleteRequest(BaseModel):
+    test_case_ids: List[str] = Field(..., min_length=1)
+
+class RagRegenerateRequest(BaseModel):
+    target_count: Optional[int] = Field(default=None, ge=1, le=100)
+    selected_req_ids: Optional[List[str]] = None
+    selected_types: Optional[List[str]] = None
 
 class GeneratePatchRequest(BaseModel):
     failed_test_name: Optional[str] = None

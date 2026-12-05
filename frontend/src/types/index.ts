@@ -135,14 +135,18 @@ export interface AppSettings {
 export interface RagGeneratedTestCase {
   test_case_id: string;
   requirement_id: string;
+  title?: string;
+  module_name?: string;
   test_scenario: string;
   description: string;
   preconditions: string;
   test_steps: string;
   test_data: string;
   expected_result: string;
+  actual_result?: string;
   test_type: string;
   priority: string;
+  execution_status?: string;
   needs_clarification?: boolean;
   clarification_note?: string;
   source_traceability?: string;

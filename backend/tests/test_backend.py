@@ -516,3 +516,118 @@ def test_shopping_website_srs_end_to_end():
     assert "Unsupported file format" in res_bad.json()["detail"]
 
 
+def test_paste_text_quantity_crud_pdf_docx_and_selected_exports():
+    import fitz
+    import docx
+    import openpyxl
+
+    pasted = (
+        "1. Users must authenticate with a valid email and password (8-24 chars).\n"
+        "2. Shopping cart must validate stock availability before checkout.\n"
+        "3. Coupon discount percentages must stay strictly between 0 and 100.\n"
+        "4. Administrative controls must be restricted to authorized admin accounts.\n"
+    )
+    res_paste = client.post(
+        "/api/rag/generate-text",
+        json={"title": "pasted_shop.txt", "requirements_text": pasted, "target_count": 10},
+    )
+    assert res_paste.status_code == 200
+    bundle = res_paste.json()
+    doc_id = bundle["doc_id"]
+    assert len(bundle["test_cases"]) <= 10 and len(bundle["test_cases"]) >= 4
+
+    # Check all 13 required fields
+    required_keys = {
+        "test_case_id",
+        "requirement_id",
+        "title",
+        "module_name",
+        "test_scenario",
+        "preconditions",
+        "test_data",
+        "test_steps",
+        "expected_result",
+        "actual_result",
+        "priority",
+        "test_type",
+        "execution_status",
+    }
+    for tc in bundle["test_cases"]:
+        assert required_keys.issubset(tc.keys())
+
+    # Increase dynamically to 20 unique test cases, then to 50
+    res_20 = client.post(f"/api/rag/adjust/{doc_id}", json={"action": "set", "target_count": 20})
+    assert res_20.status_code == 200
+    b20 = res_20.json()
+    assert len(b20["test_cases"]) == 20
+    scens_20 = [c["test_scenario"].lower() for c in b20["test_cases"]]
+    assert len(set(scens_20)) == 20
+
+    res_50 = client.post(f"/api/rag/adjust/{doc_id}", json={"action": "set", "target_count": 50})
+    assert res_50.status_code == 200
+    assert len(res_50.json()["test_cases"]) == 50
+
+    # Decrease to 5 while retaining pinned TC_003
+    pinned_scen = b20["test_cases"][2]["test_scenario"]
+    res_5 = client.post(
+        f"/api/rag/adjust/{doc_id}",
+        json={"action": "set", "target_count": 5, "keep_ids": ["TC_003"]},
+    )
+    assert res_5.status_code == 200
+    b5 = res_5.json()
+    assert len(b5["test_cases"]) == 5
+    assert any(c["test_scenario"] == pinned_scen for c in b5["test_cases"])
+
+    # Edit single test case fields (13-field CRUD)
+    res_patch = client.patch(
+        f"/api/rag/runs/{doc_id}/testcases/TC_001",
+        json={"title": "Updated Login Auth Verification", "actual_result": "Passed with JWT", "execution_status": "Passed"},
+    )
+    assert res_patch.status_code == 200
+    tc1 = next(c for c in res_patch.json()["test_cases"] if c["test_case_id"] == "TC_001")
+    assert tc1["title"] == "Updated Login Auth Verification"
+    assert tc1["execution_status"] == "Passed"
+    assert tc1["actual_result"] == "Passed with JWT"
+
+    # Regenerate
+    res_regen = client.post(f"/api/rag/runs/{doc_id}/regenerate", json={"target_count": 8})
+    assert res_regen.status_code == 200
+    assert len(res_regen.json()["test_cases"]) == 8
+
+    # Exports: PDF, DOCX, CSV, Selected Excel
+    res_pdf = client.get(f"/api/rag/export/{doc_id}/pdf")
+    assert res_pdf.status_code == 200
+    assert res_pdf.content.startswith(b"%PDF")
+    pdf_doc = fitz.open(stream=res_pdf.content, filetype="pdf")
+    assert pdf_doc.page_count >= 1
+    assert "TC_001" in "".join(p.get_text() for p in pdf_doc)
+    pdf_doc.close()
+
+    res_docx = client.get(f"/api/rag/export/{doc_id}/docx")
+    assert res_docx.status_code == 200
+    word_doc = docx.Document(io.BytesIO(res_docx.content))
+    assert any("TC_001" in p.text for p in word_doc.paragraphs)
+
+    res_sel_xlsx = client.get(f"/api/rag/export/{doc_id}/xlsx", params={"selected_ids": "TC_001,TC_002"})
+    assert res_sel_xlsx.status_code == 200
+    wb_sel = openpyxl.load_workbook(io.BytesIO(res_sel_xlsx.content))
+    assert wb_sel["Generated Test Cases"].max_row == 3  # header + 2 selected cases
+
+    # Delete single + bulk delete + delete run cleanup
+    res_del = client.delete(f"/api/rag/runs/{doc_id}/testcases/TC_008")
+    assert res_del.status_code == 200
+    assert len(res_del.json()["test_cases"]) == 7
+
+    res_bulk = client.post(
+        f"/api/rag/runs/{doc_id}/testcases/bulk-delete",
+        json={"test_case_ids": ["TC_006", "TC_007"]},
+    )
+    assert res_bulk.status_code == 200
+    assert len(res_bulk.json()["test_cases"]) == 5
+
+    res_del_run = client.delete(f"/api/rag/runs/{doc_id}")
+    assert res_del_run.status_code == 200
+    assert client.get(f"/api/rag/runs/{doc_id}").status_code == 404
+
+
+

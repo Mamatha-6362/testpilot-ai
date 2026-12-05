@@ -33,6 +33,8 @@ class RAGTestCasePipeline:
         raw_bytes: bytes,
         doc_id: Optional[str] = None,
         target_count: Optional[int] = None,
+        selected_req_ids: Optional[List[str]] = None,
+        selected_types: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         doc_id = doc_id or str(uuid.uuid4())[:8]
 
@@ -54,14 +56,20 @@ class RAGTestCasePipeline:
         # Step 3 & 4: Generate embeddings & store in FAISS vector database
         indexed_count = embeddings_store.build_index(doc_id, cleaned_reqs)
 
-        # Step 5: Automatically identify important requirements (no user keywords/prompts required)
+        # Step 5: Automatically identify important requirements (optionally narrowed to user-selected IDs)
         ordered_reqs = embeddings_store.identify_important_requirements(doc_id)
+        if selected_req_ids:
+            req_id_set = {r.strip() for r in selected_req_ids if r.strip()}
+            filtered = [r for r in ordered_reqs if r.req_id in req_id_set]
+            if filtered:
+                ordered_reqs = filtered
 
-        # Step 6 & 7: Retrieve context from FAISS & generate test cases
+        # Step 6 & 7: Retrieve context from FAISS, generate & validate test cases
         test_cases = self._generate_from_rag_context(
             doc_id=doc_id,
             requirements=ordered_reqs,
             target_count=target_count,
+            selected_types=selected_types,
         )
 
         # Build analytics, RTM, quality evaluation & out-of-scope lists
@@ -164,6 +172,7 @@ class RAGTestCasePipeline:
         doc_id: str,
         requirements: List[CleanedRequirement],
         target_count: Optional[int] = None,
+        selected_types: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Generates comprehensive, traceable, non-duplicate test cases using retrieved FAISS context.
@@ -176,19 +185,19 @@ class RAGTestCasePipeline:
             try:
                 llm_cases = self._call_gemini_rag(doc_id, requirements, gemini_key, target_count)
                 if llm_cases:
-                    return self._deduplicate_and_number(llm_cases, target_count)
+                    return self._deduplicate_and_number(llm_cases, target_count, selected_types)
             except Exception as exc:
-                print(f"[RAGPipeline] Gemini generation failed ({exc}), falling back to grounded RAG synthesizer.")
+                logger.warning("Gemini generation failed (%s), falling back to grounded RAG synthesizer.", exc)
 
         if openai_key:
             try:
                 llm_cases = self._call_openai_rag(doc_id, requirements, openai_key, target_count)
                 if llm_cases:
-                    return self._deduplicate_and_number(llm_cases, target_count)
+                    return self._deduplicate_and_number(llm_cases, target_count, selected_types)
             except Exception as exc:
-                print(f"[RAGPipeline] OpenAI generation failed ({exc}), falling back to grounded RAG synthesizer.")
+                logger.warning("OpenAI generation failed (%s), falling back to grounded RAG synthesizer.", exc)
 
-        return self._synthesize_grounded_test_cases(doc_id, requirements, target_count)
+        return self._synthesize_grounded_test_cases(doc_id, requirements, target_count, selected_types)
 
     def _build_llm_prompt(
         self,
@@ -565,16 +574,54 @@ Return ONLY a valid JSON array where each object has these exact keys:
         doc_id: str,
         requirements: List[CleanedRequirement],
         target_count: Optional[int] = None,
+        selected_types: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Grounded RAG test synthesis anchored to each FAISS-indexed requirement and retrieved context.
-        Produces IEEE-grade scenarios, concrete steps, realistic test data, and clear expected results.
+        Produces IEEE-grade scenarios across all test types with concrete steps, data, and expected results.
         """
         all_candidates: List[Dict[str, Any]] = []
+        type_filter = {t.strip().lower() for t in selected_types if t.strip()} if selected_types else None
+
+        def _make_item(
+            req_obj: CleanedRequirement,
+            src_ref: str,
+            scen: str,
+            title: str,
+            desc: str,
+            pre: str,
+            steps: str,
+            data: str,
+            expected: str,
+            t_type: str,
+            prio: str,
+            trace: str,
+            needs_clarif: bool = False,
+            clarif_note: str = "",
+        ) -> Dict[str, Any]:
+            return {
+                "requirement_id": src_ref,
+                "title": title,
+                "module_name": req_obj.location or "General",
+                "test_scenario": scen,
+                "description": desc,
+                "preconditions": pre,
+                "test_steps": steps,
+                "test_data": data,
+                "expected_result": expected,
+                "actual_result": "",
+                "test_type": t_type,
+                "priority": prio,
+                "execution_status": "Not Run",
+                "needs_clarification": needs_clarif,
+                "clarification_note": clarif_note,
+                "source_traceability": trace,
+            }
 
         for req in requirements:
             retrieved = embeddings_store.retrieve(doc_id, req.clean_text, top_k=3)
-            related_refs = [f"{r['req_id']} ({r['location']})" for r in retrieved if r["req_id"] != req.req_id][:2]
+            related_reqs = [r for r in retrieved if r["req_id"] != req.req_id][:2]
+            related_refs = [f"{r['req_id']} ({r['location']})" for r in related_reqs]
             src_ref = f"{req.req_id} ({req.source_file}, {req.location})"
             trace_snippet = req.clean_text + (f" | Related: {', '.join(related_refs)}" if related_refs else "")
 
@@ -583,145 +630,259 @@ Return ONLY a valid JSON array where each object has these exact keys:
 
             # Ambiguous / insufficient requirements -> explicit Clarification test item (zero guessed rules)
             if req.is_ambiguous:
-                all_candidates.append({
-                    "requirement_id": src_ref,
-                    "test_scenario": f"Clarification needed before automating acceptance checks ({req.req_id})",
-                    "description": f"Source requirement contains unquantified criteria: '{req.clean_text}'",
-                    "preconditions": "Stakeholder / QA requirement refinement review scheduled.",
-                    "test_steps": (
-                        f"1. Review {req.req_id} in section '{req.location}'.\n"
-                        "2. Confirm concrete numeric thresholds, supported options, or policy window.\n"
-                        "3. Update acceptance criteria before writing automated assertions."
-                    ),
-                    "test_data": "Pending stakeholder specification (do not assume unstated thresholds)",
-                    "expected_result": f"[Needs Clarification] {req.ambiguity_reason}",
-                    "test_type": "Validation",
-                    "priority": "Medium",
-                    "needs_clarification": True,
-                    "clarification_note": req.ambiguity_reason,
-                    "source_traceability": trace_snippet,
-                })
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Clarification check for {req.req_id}",
+                        scen=f"Clarification needed before finalizing acceptance checks ({req.req_id})",
+                        desc=f"Source requirement contains unquantified criteria: '{req.clean_text}'",
+                        pre="Stakeholder / QA requirement refinement review scheduled.",
+                        steps=(
+                            f"1. Review {req.req_id} in section '{req.location}'.\n"
+                            "2. Confirm concrete numeric thresholds, supported options, or policy window.\n"
+                            "3. Update acceptance criteria before automating assertions."
+                        ),
+                        data="Pending stakeholder specification (do not assume unstated thresholds)",
+                        expected=f"[Needs Clarification] {req.ambiguity_reason}",
+                        t_type="Validation",
+                        prio="Medium",
+                        trace=trace_snippet,
+                        needs_clarif=True,
+                        clarif_note=req.ambiguity_reason,
+                    )
+                )
                 continue
 
             prof = self._extract_clause_profile(req)
             valid_data, invalid_data, boundary_data = self._derive_test_data(req.clean_text, numbers, prof["domain"])
 
             # 1. Positive / Functional Test Case
-            all_candidates.append({
-                "requirement_id": src_ref,
-                "test_scenario": prof["pos_scen"],
-                "description": f"Verify primary functional flow for: {req.clean_text}",
-                "preconditions": prof["precond"],
-                "test_steps": prof["pos_steps"],
-                "test_data": valid_data,
-                "expected_result": prof["pos_expected"],
-                "test_type": "Positive" if req.category in ("Functional", "Acceptance Criteria") else "Functional",
-                "priority": prio_main,
-                "needs_clarification": False,
-                "clarification_note": "",
-                "source_traceability": trace_snippet,
-            })
+            t_pos = "Positive" if req.category in ("Functional", "Acceptance Criteria") else "Functional"
+            all_candidates.append(
+                _make_item(
+                    req_obj=req,
+                    src_ref=src_ref,
+                    title=prof["pos_scen"][:85],
+                    scen=prof["pos_scen"],
+                    desc=f"Verify primary functional flow for: {req.clean_text}",
+                    pre=prof["precond"],
+                    steps=prof["pos_steps"],
+                    data=valid_data,
+                    expected=prof["pos_expected"],
+                    t_type=t_pos,
+                    prio=prio_main,
+                    trace=trace_snippet,
+                )
+            )
 
             # 2. Negative / Validation Test Case
-            all_candidates.append({
-                "requirement_id": src_ref,
-                "test_scenario": prof["neg_scen"],
-                "description": f"Verify validation and error handling when inputs/conditions violate: {req.clean_text}",
-                "preconditions": prof["precond"],
-                "test_steps": prof["neg_steps"],
-                "test_data": invalid_data,
-                "expected_result": prof["neg_expected"],
-                "test_type": "Negative" if (req.has_negative_rule or prof["domain"] in ("admin_rbac", "payment", "cart", "checkout")) else "Validation",
-                "priority": "High" if (req.has_negative_rule or req.has_constraints or prof["domain"] in ("admin_rbac", "payment")) else "Medium",
-                "needs_clarification": False,
-                "clarification_note": "",
-                "source_traceability": trace_snippet,
-            })
+            t_neg = "Negative" if (req.has_negative_rule or prof["domain"] in ("admin_rbac", "payment", "cart", "checkout")) else "Validation"
+            all_candidates.append(
+                _make_item(
+                    req_obj=req,
+                    src_ref=src_ref,
+                    title=prof["neg_scen"][:85],
+                    scen=prof["neg_scen"],
+                    desc=f"Verify validation and error handling when inputs/conditions violate: {req.clean_text}",
+                    pre=prof["precond"],
+                    steps=prof["neg_steps"],
+                    data=invalid_data,
+                    expected=prof["neg_expected"],
+                    t_type=t_neg,
+                    prio="High" if (req.has_negative_rule or req.has_constraints or prof["domain"] in ("admin_rbac", "payment")) else "Medium",
+                    trace=trace_snippet,
+                )
+            )
 
-            # 3. Boundary Value Test Case (only when concrete numbers, limits, sizes, or ranges exist)
+            # 3. Boundary Value Test Case (when concrete limits, sizes, ranges, or numeric bounds exist)
             if req.has_constraints or numbers:
-                all_candidates.append({
-                    "requirement_id": src_ref,
-                    "test_scenario": f"Verify boundary thresholds ({', '.join(numbers[:3]) or 'min/max'}) for {prof['core_l'][:65]}",
-                    "description": f"Validate exact inclusive min/max and adjacent out-of-range limits in: {req.clean_text}",
-                    "preconditions": prof["precond"],
-                    "test_steps": (
-                        f"1. Submit exact valid boundary inputs ({boundary_data}).\n"
-                        "2. Submit values immediately outside permitted lower and upper limits.\n"
-                        "3. Confirm inclusive limits pass and out-of-range inputs return clear validation errors."
-                    ),
-                    "test_data": boundary_data,
-                    "expected_result": "Inclusive minimum/maximum bounds pass validation; values outside bounds fail cleanly.",
-                    "test_type": "Boundary Value",
-                    "priority": "High",
-                    "needs_clarification": False,
-                    "clarification_note": "",
-                    "source_traceability": trace_snippet,
-                })
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Boundary validation for {prof['core_l'][:60]}",
+                        scen=f"Verify boundary thresholds ({', '.join(numbers[:3]) or 'min/max'}) for {prof['core_l'][:65]}",
+                        desc=f"Validate exact inclusive min/max and adjacent out-of-range limits in: {req.clean_text}",
+                        pre=prof["precond"],
+                        steps=(
+                            f"1. Submit exact valid boundary inputs ({boundary_data}).\n"
+                            "2. Submit values immediately outside permitted lower and upper limits.\n"
+                            "3. Confirm inclusive limits pass and out-of-range inputs return clear validation errors."
+                        ),
+                        data=boundary_data,
+                        expected="Inclusive minimum/maximum bounds pass validation; values outside bounds fail cleanly.",
+                        t_type="Boundary Value",
+                        prio="High",
+                        trace=trace_snippet,
+                    )
+                )
 
-            # 4. Exception Handling Test Case (when failure/error/rejection/payment/recovery rules apply)
+            # 4. Equivalence Partitioning & Edge Case (when explicit request or high-priority business rules/multi-field inputs exist)
+            wants_ep = (type_filter is None or "equivalence partitioning" in type_filter)
+            if wants_ep and (req.has_constraints or prof["domain"] in ("registration", "checkout", "cart", "catalogue")):
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Equivalence partition check for {prof['core_l'][:58]}",
+                        scen=f"Verify valid & invalid equivalence classes for {prof['core_l'][:65]}",
+                        desc=f"Test representative input partitions for: {req.clean_text}",
+                        pre=prof["precond"],
+                        steps=(
+                            f"1. Submit representative valid partition ({valid_data}).\n"
+                            f"2. Submit invalid partition sample ({invalid_data}) across distinct input classes.\n"
+                            "3. Verify each equivalence class produces deterministic accept/reject behavior."
+                        ),
+                        data=f"Valid Partition: {valid_data} | Invalid Partition: {invalid_data}",
+                        expected="Valid equivalence partition succeeds; invalid partitions fail consistently with field guidance.",
+                        t_type="Equivalence Partitioning",
+                        prio="Medium",
+                        trace=trace_snippet,
+                    )
+                )
+
+            # 5. Integration Test Case (when FAISS retrieves strongly related cross-module requirements)
+            wants_int = (type_filter is None or "integration" in type_filter)
+            if wants_int and related_reqs and (req.importance_score >= 0.68 or prof["domain"] in ("checkout", "payment", "cart", "orders")):
+                rel = related_reqs[0]
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Integration flow: {req.req_id} -> {rel['req_id']}",
+                        scen=f"Verify cross-module data sync between {req.req_id} and {rel['req_id']}",
+                        desc=f"Confirm downstream module synchronization for '{req.clean_text}' with {rel['req_id']} ({rel['location']}).",
+                        pre=f"{prof['precond']} Downstream module '{rel['location']}' is connected.",
+                        steps=(
+                            f"1. Execute primary workflow in '{req.location}' with valid data ({valid_data}).\n"
+                            f"2. Navigate to linked module '{rel['location']}'.\n"
+                            f"3. Verify persisted state satisfies both {req.req_id} and {rel['req_id']}."
+                        ),
+                        data=valid_data,
+                        expected=f"State updates propagate cleanly across '{req.location}' and '{rel['location']}' without mismatch.",
+                        t_type="Integration",
+                        prio="Medium",
+                        trace=trace_snippet,
+                    )
+                )
+
+            # 6. Exception Handling Test Case
             if req.has_negative_rule or prof["domain"] in ("payment", "checkout"):
-                all_candidates.append({
-                    "requirement_id": src_ref,
-                    "test_scenario": f"Verify graceful exception recovery for {prof['core_l'][:65]}",
-                    "description": f"Ensure controlled error recovery without data corruption for: {req.clean_text}",
-                    "preconditions": prof["precond"],
-                    "test_steps": (
-                        f"1. Trigger failure or rejected submission condition ({invalid_data}).\n"
-                        "2. Capture API/UI error response and transaction state.\n"
-                        "3. Confirm clear user message is shown with zero partial/corrupted state changes."
-                    ),
-                    "test_data": invalid_data,
-                    "expected_result": "System handles exception cleanly, logs/displays readable error status, and leaves persisted state intact.",
-                    "test_type": "Exception Handling",
-                    "priority": "High",
-                    "needs_clarification": False,
-                    "clarification_note": "",
-                    "source_traceability": trace_snippet,
-                })
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Exception recovery for {prof['core_l'][:58]}",
+                        scen=f"Verify graceful exception recovery for {prof['core_l'][:65]}",
+                        desc=f"Ensure controlled error recovery without data corruption for: {req.clean_text}",
+                        pre=prof["precond"],
+                        steps=(
+                            f"1. Trigger failure or rejected submission condition ({invalid_data}).\n"
+                            "2. Capture API/UI error response and transaction state.\n"
+                            "3. Confirm clear user message is shown with zero partial/corrupted state changes."
+                        ),
+                        data=invalid_data,
+                        expected="System handles exception cleanly, displays readable error status, and leaves persisted state intact.",
+                        t_type="Exception Handling",
+                        prio="High",
+                        trace=trace_snippet,
+                    )
+                )
 
-            # 5. Security Test Case (strictly ONLY when requirement mentions security/auth/access/card secrets)
+            # 7. Edge Case (whitespace trimming, duplicate rapid clicks, max-text inputs)
+            wants_edge = type_filter is not None and "edge case" in type_filter
+            if wants_edge or (target_count is not None and target_count > len(requirements) * 2):
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=f"Edge case handling for {prof['core_l'][:60]}",
+                        scen=f"Verify idempotency & whitespace/encoding edge cases for {req.req_id}",
+                        desc=f"Confirm resilience under leading/trailing spaces and rapid duplicate submission for: {req.clean_text}",
+                        pre=prof["precond"],
+                        steps=(
+                            f"1. Wrap valid inputs with leading/trailing spaces and submit twice rapidly.\n"
+                            "2. Inspect server handling and response normalization.\n"
+                            "3. Confirm only one clean operation is recorded without server 500 error."
+                        ),
+                        data=f"Trimmed/padded: '  {valid_data}  ' + rapid double-submit",
+                        expected="Inputs normalize safely and duplicate rapid requests are prevented without crash.",
+                        t_type="Edge Case",
+                        prio="Low",
+                        trace=trace_snippet,
+                    )
+                )
+
+            # 8. Security Test Case (strictly ONLY when requirement mentions security/auth/access/card secrets)
             if req.has_security_context:
-                all_candidates.append({
-                    "requirement_id": src_ref,
-                    "test_scenario": prof["sec_scen"],
-                    "description": f"Validate security control grounded in: {req.clean_text}",
-                    "preconditions": "Security test session ready (unauthenticated / low-privilege actor & network trace).",
-                    "test_steps": (
-                        "1. Attempt restricted operation without valid credentials/role or inspect sensitive payload fields.\n"
-                        "2. Verify HTTP authorization check (401/403) or secret/credential protection.\n"
-                        "3. Confirm no plaintext passwords, tokens, or card secrets appear in UI, responses, or logs."
-                    ),
-                    "test_data": invalid_data if prof["domain"] in ("admin_rbac", "payment") else "Expired/invalid token or unprivileged role",
-                    "expected_result": prof["sec_expected"],
-                    "test_type": "Security",
-                    "priority": "High",
-                    "needs_clarification": False,
-                    "clarification_note": "",
-                    "source_traceability": trace_snippet,
-                })
+                all_candidates.append(
+                    _make_item(
+                        req_obj=req,
+                        src_ref=src_ref,
+                        title=prof["sec_scen"][:85],
+                        scen=prof["sec_scen"],
+                        desc=f"Validate security control grounded in: {req.clean_text}",
+                        pre="Security test session ready (unauthenticated / low-privilege actor & network trace).",
+                        steps=(
+                            "1. Attempt restricted operation without valid credentials/role or inspect sensitive payload fields.\n"
+                            "2. Verify HTTP authorization check (401/403) or secret/credential protection.\n"
+                            "3. Confirm no plaintext passwords, tokens, or card secrets appear in UI, responses, or logs."
+                        ),
+                        data=invalid_data if prof["domain"] in ("admin_rbac", "payment") else "Expired/invalid token or unprivileged role",
+                        expected=prof["sec_expected"],
+                        t_type="Security",
+                        prio="High",
+                        trace=trace_snippet,
+                    )
+                )
 
-        return self._deduplicate_and_number(all_candidates, target_count)
+        return self._deduplicate_and_number(all_candidates, target_count, selected_types)
 
-    def adjust_bundle_count(self, bundle: Dict[str, Any], action: str, delta: int = 3) -> Dict[str, Any]:
-        """Increases or decreases generated test cases in an existing RAG bundle without losing traceability."""
+    def adjust_bundle_count(
+        self,
+        bundle: Dict[str, Any],
+        action: str,
+        delta: int = 3,
+        target_count: Optional[int] = None,
+        keep_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """Increases, decreases, or sets generated test case count dynamically without duplicating existing ones."""
         current_cases = list(bundle.get("test_cases", []))
         reqs = bundle.get("requirements", [])
         if not reqs:
             return bundle
 
-        delta = max(1, min(int(delta), 20))
+        cur_len = len(current_cases)
+        if action == "set" and target_count is not None:
+            desired = max(1, min(int(target_count), 100))
+            if desired < cur_len:
+                action = "decrease"
+                delta = cur_len - desired
+            elif desired > cur_len:
+                action = "increase"
+                delta = desired - cur_len
+            else:
+                return bundle
+
+        delta = max(1, min(int(delta), 100))
         if action == "decrease":
-            new_count = max(1, len(current_cases) - delta)
+            new_count = max(1, cur_len - delta)
+            keep_id_set = {k.strip() for k in (keep_ids or []) if k.strip()}
             prio_rank = {"High": 0, "Medium": 1, "Low": 2}
+            # Prioritize user-pinned/selected cases first, then by Priority
             keep_indices = sorted(
-                range(len(current_cases)),
-                key=lambda i: (prio_rank.get(current_cases[i].get("priority", "Medium"), 1), i),
+                range(cur_len),
+                key=lambda i: (
+                    0 if current_cases[i].get("test_case_id") in keep_id_set else 1,
+                    prio_rank.get(current_cases[i].get("priority", "Medium"), 1),
+                    i,
+                ),
             )[:new_count]
             keep_set = set(keep_indices)
-            updated_cases = [current_cases[i] for i in range(len(current_cases)) if i in keep_set]
+            updated_cases = [current_cases[i] for i in range(cur_len) if i in keep_set]
         else:
-            new_count = min(60, len(current_cases) + delta)
+            new_count = min(100, cur_len + delta)
             updated_cases = list(current_cases)
             seen_keys = {
                 re.sub(r"[^a-z0-9]+", " ", f"{tc.get('test_type', '')} {tc.get('test_scenario', '')}".lower()).strip()
@@ -730,31 +891,38 @@ Return ONLY a valid JSON array where each object has these exact keys:
 
             non_ambig = [r for r in reqs if not r.get("is_ambiguous")] or reqs
             extra_angles = [
-                ("Boundary Value", "Medium", "Verify exact whitespace/padding and upper-limit edge handling", "Leading/trailing spaces or maximum length input"),
-                ("Validation", "Medium", "Verify special character and encoding handling", "Unicode/UTF-8 and punctuation characters"),
-                ("Exception Handling", "High", "Verify graceful recovery on interrupted or duplicate submission", "Rapid duplicate submission / interrupted request"),
-                ("Functional", "Medium", "Verify state persistence and read-after-write consistency", "Standard valid input followed by reload check"),
-                ("Negative", "High", "Verify rejection of missing mandatory fields", "Null / omitted required fields"),
+                ("Equivalence Partitioning", "Medium", "Verify equivalence partition handling", "Valid representative partition vs null/unsupported class"),
+                ("Integration", "Medium", "Verify end-to-end persistence and downstream state consistency", "Valid submission verified after page reload & audit log check"),
+                ("Edge Case", "Medium", "Verify whitespace trimming, Unicode characters, and double-submit resilience", "Leading/trailing spaces, UTF-8 text, and rapid double-submit"),
+                ("Boundary Value", "High", "Verify minimum non-empty and maximum field length thresholds", "1-character min input and 255-character max input"),
+                ("Exception Handling", "High", "Verify graceful recovery when session expires or submission is interrupted", "Expired session token mid-workflow or aborted request"),
+                ("Negative", "High", "Verify strict rejection when mandatory fields are missing", "JSON payload with missing/empty mandatory fields"),
+                ("Validation", "Medium", "Verify special character sanitization and input format check", "Special symbols & HTML brackets <script>"),
             ]
             angle_idx = 0
-            while len(updated_cases) < new_count and angle_idx < 100:
+            while len(updated_cases) < new_count and angle_idx < 300:
                 req = non_ambig[angle_idx % len(non_ambig)]
                 t_type, prio, desc_prefix, data_hint = extra_angles[angle_idx % len(extra_angles)]
                 round_no = (angle_idx // len(non_ambig)) + 1
-                scen = f"{desc_prefix} for {req['req_id']} (Case #{round_no})"
+                short_txt = req["clean_text"][:55].rstrip(".")
+                scen = f"{desc_prefix} — {short_txt} (#{round_no})"
                 norm = re.sub(r"[^a-z0-9]+", " ", f"{t_type} {scen}".lower()).strip()
                 if norm not in seen_keys:
                     seen_keys.add(norm)
                     updated_cases.append({
                         "requirement_id": f"{req['req_id']} ({req['source_file']}, {req['location']})",
+                        "title": f"{t_type}: {short_txt}",
+                        "module_name": req.get("location", "General"),
                         "test_scenario": scen,
                         "description": f"{desc_prefix} grounded in: {req['clean_text']}",
-                        "preconditions": f"System initialized; {req['req_id']} context active.",
-                        "test_steps": f"1. Prepare test data ({data_hint})\n2. Execute workflow for {req['req_id']}\n3. Assert expected validation/state outcome",
+                        "preconditions": f"System active in module '{req.get('location', 'General')}'.",
+                        "test_steps": f"1. Prepare test data ({data_hint}).\n2. Execute workflow for {req['req_id']}.\n3. Verify system behavior and persisted state.",
                         "test_data": data_hint,
-                        "expected_result": f"System handles scenario safely in accordance with {req['req_id']}.",
+                        "expected_result": f"System enforces '{req['clean_text']}' cleanly under {t_type.lower()} conditions.",
+                        "actual_result": "",
                         "test_type": t_type,
                         "priority": prio,
+                        "execution_status": "Not Run",
                         "needs_clarification": False,
                         "clarification_note": "",
                         "source_traceability": req["clean_text"],
@@ -762,25 +930,32 @@ Return ONLY a valid JSON array where each object has these exact keys:
                 angle_idx += 1
 
         numbered = self._deduplicate_and_number(updated_cases)
-        cat_counts: Dict[str, int] = {}
-        for tc in numbered:
-            cat_counts[tc["test_type"]] = cat_counts.get(tc["test_type"], 0) + 1
-
         new_bundle = dict(bundle)
         new_bundle["test_cases"] = numbered
+        return self.recompute_bundle_analytics(new_bundle)
+
+    def recompute_bundle_analytics(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
+        """Recomputes test counts, RTM mapping, and quality metrics cleanly after edit/delete/adjust."""
         reqs = bundle.get("requirements", [])
-        rtm = self._build_traceability_matrix(reqs, numbered)
+        test_cases = bundle.get("test_cases", [])
+        cat_counts: Dict[str, int] = {}
+        for tc in test_cases:
+            t_type = tc.get("test_type", "Functional")
+            cat_counts[t_type] = cat_counts.get(t_type, 0) + 1
+
+        rtm = self._build_traceability_matrix(reqs, test_cases)
         oos_items = bundle.get("out_of_scope_and_non_testable", [])
         new_summary = dict(bundle.get("summary", {}))
         cleaning_stats = new_summary.get("cleaning_stats", {})
-        new_summary["total_test_cases_generated"] = len(numbered)
+        new_summary["total_test_cases_generated"] = len(test_cases)
         new_summary["test_cases_by_category"] = cat_counts
         new_summary["quality_evaluation"] = self._compute_quality_evaluation(
-            reqs, numbered, rtm, cleaning_stats, oos_items
+            reqs, test_cases, rtm, cleaning_stats, oos_items
         )
-        new_bundle["summary"] = new_summary
-        new_bundle["traceability_matrix"] = rtm
-        return new_bundle
+        updated = dict(bundle)
+        updated["summary"] = new_summary
+        updated["traceability_matrix"] = rtm
+        return updated
 
     def _build_traceability_matrix(
         self,
@@ -991,13 +1166,17 @@ Return ONLY a valid JSON array where each object has these exact keys:
         self,
         candidates: List[Dict[str, Any]],
         target_count: Optional[int] = None,
+        selected_types: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         seen_keys = set()
         unique: List[Dict[str, Any]] = []
+        allowed_types = {t.strip().lower() for t in selected_types if t.strip()} if selected_types else None
 
         for item in candidates:
             scen = str(item.get("test_scenario", "")).strip()
-            t_type = str(item.get("test_type", "Functional")).strip()
+            t_type = str(item.get("test_type", "Functional")).strip() or "Functional"
+            if allowed_types and t_type.lower() not in allowed_types and not item.get("needs_clarification"):
+                continue
             norm = re.sub(r"[^a-z0-9]+", " ", f"{t_type} {scen}".lower()).strip()
             if not norm or norm in seen_keys:
                 continue
@@ -1008,57 +1187,112 @@ Return ONLY a valid JSON array where each object has these exact keys:
             unique = unique[: max(1, target_count)]
 
         final: List[Dict[str, Any]] = []
-        for idx, tc in enumerate(unique, start=1):
+        for idx, raw_tc in enumerate(unique, start=1):
+            tc = dict(raw_tc)
             tc_id = f"TC_{idx:03d}"
-            fn_slug = re.sub(r"[^a-z0-9]+", "_", tc.get("test_scenario", "").lower()).strip("_")[:36] or f"case_{idx}"
+            scen = str(tc.get("test_scenario") or tc.get("title") or f"Verify case {idx}").strip()
+            req_ref = str(tc.get("requirement_id") or "REQ-001").strip()
+            mod_name = str(tc.get("module_name") or "").strip()
+            if not mod_name:
+                m = re.search(r"\([^,]+,\s*([^)]+)\)", req_ref)
+                mod_name = m.group(1).strip() if m else "General"
+            title = str(tc.get("title") or scen[:85]).strip()
+            expected = str(tc.get("expected_result") or "System completes operation cleanly as specified.").strip()
+            steps = str(tc.get("test_steps") or "1. Prepare valid input\n2. Execute action\n3. Verify output").strip()
+            precond = str(tc.get("preconditions") or "Application environment initialized and ready.").strip()
+            tdata = str(tc.get("test_data") or "Valid requirement input").strip()
+            prio = str(tc.get("priority") or "Medium").strip()
+            if prio not in ("High", "Medium", "Low"):
+                prio = "Medium"
+            exec_status = str(tc.get("execution_status") or "Not Run").strip()
+            actual_res = str(tc.get("actual_result") or "").strip()
+
+            fn_slug = re.sub(r"[^a-z0-9]+", "_", scen.lower()).strip("_")[:36] or f"case_{idx}"
             tc["test_case_id"] = tc_id
+            tc["requirement_id"] = req_ref
+            tc["title"] = title
+            tc["module_name"] = mod_name
+            tc["test_scenario"] = scen
+            tc["preconditions"] = precond
+            tc["test_steps"] = steps
+            tc["test_data"] = tdata
+            tc["expected_result"] = expected
+            tc["actual_result"] = actual_res
+            tc["priority"] = prio
+            tc["test_type"] = str(tc.get("test_type") or "Functional").strip()
+            tc["execution_status"] = exec_status
             tc["test_code"] = (
                 f"def test_{tc_id.lower()}_{fn_slug}():\n"
-                f"    # {tc.get('requirement_id', '')} | {tc.get('test_type', '')}\n"
-                f"    expected = {repr(tc.get('expected_result', ''))}\n"
-                f"    assert len(expected) > 0\n"
+                f"    # {req_ref} | {tc['test_type']} | Module: {mod_name}\n"
+                f"    test_data = {repr(tdata)}\n"
+                f"    expected = {repr(expected)}\n"
+                f"    assert test_data and expected\n"
             )
             final.append(tc)
 
         return final
 
-    def export_csv_bytes(self, test_cases: List[Dict[str, Any]]) -> bytes:
+    @staticmethod
+    def _filter_cases_subset(
+        test_cases: List[Dict[str, Any]], subset_ids: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
+        if not subset_ids:
+            return test_cases
+        wanted = {s.strip() for s in subset_ids if s.strip()}
+        if not wanted:
+            return test_cases
+        return [tc for tc in test_cases if tc.get("test_case_id") in wanted]
+
+    def export_csv_bytes(
+        self, test_cases: List[Dict[str, Any]], subset_ids: Optional[List[str]] = None
+    ) -> bytes:
+        rows = self._filter_cases_subset(test_cases, subset_ids)
         output = io.StringIO()
         writer = csv.writer(output)
         writer.writerow([
             "Test Case ID",
             "Requirement ID / Source Reference",
+            "Test Case Title",
+            "Module Name",
             "Test Scenario",
             "Test Case Description",
             "Preconditions",
             "Test Steps",
             "Test Data",
             "Expected Result",
+            "Actual Result",
             "Test Type",
             "Priority",
+            "Execution Status",
             "Needs Clarification",
             "Source Traceability",
         ])
-        for tc in test_cases:
+        for tc in rows:
             writer.writerow([
                 tc.get("test_case_id", ""),
                 tc.get("requirement_id", ""),
+                tc.get("title", tc.get("test_scenario", "")),
+                tc.get("module_name", "General"),
                 tc.get("test_scenario", ""),
                 tc.get("description", ""),
                 tc.get("preconditions", ""),
                 tc.get("test_steps", ""),
                 tc.get("test_data", ""),
                 tc.get("expected_result", ""),
+                tc.get("actual_result", ""),
                 tc.get("test_type", ""),
                 tc.get("priority", ""),
+                tc.get("execution_status", "Not Run"),
                 "Yes" if tc.get("needs_clarification") else "No",
                 tc.get("source_traceability", ""),
             ])
         return output.getvalue().encode("utf-8-sig")
 
-    def export_excel_bytes(self, result_bundle: Dict[str, Any]) -> bytes:
+    def export_excel_bytes(
+        self, result_bundle: Dict[str, Any], subset_ids: Optional[List[str]] = None
+    ) -> bytes:
         wb = openpyxl.Workbook()
-        test_cases = result_bundle.get("test_cases", [])
+        test_cases = self._filter_cases_subset(result_bundle.get("test_cases", []), subset_ids)
         summary = result_bundle.get("summary", {})
         insufficient = result_bundle.get("insufficient_requirements", [])
 
@@ -1078,14 +1312,17 @@ Return ONLY a valid JSON array where each object has these exact keys:
         headers = [
             "Test Case ID",
             "Requirement ID / Source Reference",
+            "Test Case Title",
+            "Module Name",
             "Test Scenario",
-            "Test Case Description",
             "Preconditions",
             "Test Steps",
             "Test Data",
             "Expected Result",
+            "Actual Result",
             "Test Type",
             "Priority",
+            "Execution Status",
             "Needs Clarification",
             "Source Traceability",
         ]
@@ -1102,14 +1339,17 @@ Return ONLY a valid JSON array where each object has these exact keys:
             ws.append([
                 tc.get("test_case_id", ""),
                 tc.get("requirement_id", ""),
+                tc.get("title", tc.get("test_scenario", "")),
+                tc.get("module_name", "General"),
                 tc.get("test_scenario", ""),
-                tc.get("description", ""),
                 tc.get("preconditions", ""),
                 tc.get("test_steps", ""),
                 tc.get("test_data", ""),
                 tc.get("expected_result", ""),
+                tc.get("actual_result", ""),
                 tc.get("test_type", ""),
                 tc.get("priority", ""),
+                tc.get("execution_status", "Not Run"),
                 "Yes" if tc.get("needs_clarification") else "No",
                 tc.get("source_traceability", ""),
             ])
@@ -1119,7 +1359,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
                 cell.alignment = cell_align
                 cell.border = thin_border
 
-        col_widths = [14, 28, 34, 42, 26, 40, 28, 38, 18, 12, 18, 42]
+        col_widths = [12, 26, 30, 22, 34, 26, 40, 28, 38, 22, 18, 12, 16, 16, 40]
         for idx, width in enumerate(col_widths, start=1):
             ws.column_dimensions[get_column_letter(idx)].width = width
         ws.freeze_panes = "A2"
@@ -1134,7 +1374,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
         ws_sum.append(["Embedding Backend", result_bundle.get("encoder_backend", "")])
         ws_sum.append(["Vector Database", result_bundle.get("vector_store", "")])
         ws_sum.append(["Total Testable Requirements Identified", summary.get("total_requirements_identified", 0)])
-        ws_sum.append(["Total Test Cases Generated", summary.get("total_test_cases_generated", 0)])
+        ws_sum.append(["Total Test Cases Exported", len(test_cases)])
         ws_sum.append(["Requirement Coverage (%)", quality_eval.get("requirement_coverage_pct", 0)])
         ws_sum.append(["Traceability Completeness (%)", quality_eval.get("traceability_completeness_pct", 0)])
         ws_sum.append(["RAG Grounding Score (%)", quality_eval.get("grounding_score_pct", 0)])
@@ -1249,6 +1489,137 @@ Return ONLY a valid JSON array where each object has these exact keys:
 
         out = io.BytesIO()
         wb.save(out)
+        return out.getvalue()
+
+    def export_pdf_bytes(
+        self, result_bundle: Dict[str, Any], subset_ids: Optional[List[str]] = None
+    ) -> bytes:
+        """Generates a clean formatted multi-page PDF QA report using PyMuPDF (fitz)."""
+        import fitz
+
+        doc = fitz.open()
+        test_cases = self._filter_cases_subset(result_bundle.get("test_cases", []), subset_ids)
+        summary = result_bundle.get("summary", {})
+        quality = summary.get("quality_evaluation", {})
+        filename = result_bundle.get("filename", "requirements")
+
+        page = doc.new_page(width=595, height=842)  # A4 portrait
+        y = 42.0
+
+        def ensure_space(needed: float):
+            nonlocal page, y
+            if y + needed > 800:
+                page = doc.new_page(width=595, height=842)
+                y = 42.0
+
+        def write_wrapped(text: str, x: float = 40.0, size: float = 9.0, bold: bool = False, color=(0.1, 0.12, 0.18), max_w: float = 515.0):
+            nonlocal y
+            fontname = "helv" if not bold else "hebo"
+            # sanitize unsupported control chars
+            clean = str(text or "").replace("\r", "")
+            for para in clean.split("\n"):
+                words = para.split(" ")
+                line = ""
+                for w in words:
+                    cand = f"{line} {w}".strip()
+                    if len(cand) * (size * 0.52) > max_w and line:
+                        ensure_space(size + 5)
+                        page.insert_text((x, y), line, fontname=fontname, fontsize=size, color=color)
+                        y += size + 4
+                        line = w
+                    else:
+                        line = cand
+                if line or para == "":
+                    ensure_space(size + 5)
+                    page.insert_text((x, y), line, fontname=fontname, fontsize=size, color=color)
+                    y += size + 4
+
+        write_wrapped("TestPilot AI — RAG TestCase Studio Report", size=15, bold=True, color=(0.06, 0.09, 0.16))
+        write_wrapped(
+            f"Source: {filename}  |  Test Cases: {len(test_cases)}  |  Coverage: {quality.get('requirement_coverage_pct', 100)}%  |  Grounding: {quality.get('grounding_score_pct', 100)}%",
+            size=9,
+            color=(0.35, 0.39, 0.48),
+        )
+        y += 8
+        page.draw_line((40, y), (555, y), color=(0.8, 0.84, 0.9), width=1)
+        y += 14
+
+        for tc in test_cases:
+            ensure_space(95)
+            write_wrapped(
+                f"{tc.get('test_case_id', '')} | {tc.get('title', tc.get('test_scenario', ''))}",
+                size=10.5,
+                bold=True,
+                color=(0.26, 0.22, 0.79),
+            )
+            write_wrapped(
+                f"Module: {tc.get('module_name', 'General')}  |  Req: {tc.get('requirement_id', '')}  |  Type: {tc.get('test_type', '')}  |  Priority: {tc.get('priority', '')}  |  Status: {tc.get('execution_status', 'Not Run')}",
+                size=8.5,
+                color=(0.3, 0.35, 0.45),
+            )
+            write_wrapped(f"Preconditions: {tc.get('preconditions', '')}", size=8.5)
+            write_wrapped(f"Test Data: {tc.get('test_data', '')}", size=8.5)
+            write_wrapped(f"Steps:\n{tc.get('test_steps', '')}", size=8.5)
+            write_wrapped(f"Expected Result: {tc.get('expected_result', '')}", size=8.5, bold=True, color=(0.02, 0.45, 0.28))
+            if tc.get("actual_result"):
+                write_wrapped(f"Actual Result: {tc.get('actual_result', '')}", size=8.5)
+            y += 6
+            ensure_space(10)
+            page.draw_line((40, y), (555, y), color=(0.9, 0.92, 0.96), width=0.6)
+            y += 10
+
+        out = doc.tobytes()
+        doc.close()
+        return out
+
+    def export_docx_bytes(
+        self, result_bundle: Dict[str, Any], subset_ids: Optional[List[str]] = None
+    ) -> bytes:
+        """Generates a clean formatted Word (.docx) QA test specification document."""
+        import docx
+
+        doc = docx.Document()
+        test_cases = self._filter_cases_subset(result_bundle.get("test_cases", []), subset_ids)
+        summary = result_bundle.get("summary", {})
+        quality = summary.get("quality_evaluation", {})
+        filename = result_bundle.get("filename", "requirements")
+
+        doc.add_heading("TestPilot AI — RAG Test Case Specification", level=0)
+        doc.add_paragraph(
+            f"Source Document: {filename}\n"
+            f"Testable Requirements: {summary.get('total_requirements_identified', 0)}  |  "
+            f"Exported Test Cases: {len(test_cases)}  |  "
+            f"Coverage: {quality.get('requirement_coverage_pct', 100)}%  |  "
+            f"RAG Grounding Score: {quality.get('grounding_score_pct', 100)}%"
+        )
+
+        doc.add_heading("Generated Test Cases", level=1)
+        for tc in test_cases:
+            doc.add_heading(
+                f"{tc.get('test_case_id', '')}: {tc.get('title', tc.get('test_scenario', ''))}",
+                level=2,
+            )
+            tbl = doc.add_table(rows=10, cols=2)
+            tbl.style = "Table Grid"
+            pairs = [
+                ("Requirement ID", tc.get("requirement_id", "")),
+                ("Module Name", tc.get("module_name", "General")),
+                ("Test Type / Priority", f"{tc.get('test_type', '')} / {tc.get('priority', '')}"),
+                ("Execution Status", tc.get("execution_status", "Not Run")),
+                ("Test Scenario", tc.get("test_scenario", "")),
+                ("Preconditions", tc.get("preconditions", "")),
+                ("Test Data", tc.get("test_data", "")),
+                ("Test Steps", tc.get("test_steps", "")),
+                ("Expected Result", tc.get("expected_result", "")),
+                ("Actual Result", tc.get("actual_result", "") or "(Not executed)"),
+            ]
+            for r_idx, (k, v) in enumerate(pairs):
+                tbl.rows[r_idx].cells[0].text = k
+                tbl.rows[r_idx].cells[1].text = str(v or "")
+            doc.add_paragraph("")
+
+        out = io.BytesIO()
+        doc.save(out)
         return out.getvalue()
 
 
