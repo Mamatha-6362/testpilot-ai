@@ -301,6 +301,265 @@ Return ONLY a valid JSON array where each object has these exact keys:
             parsed = json.loads(text)
             return parsed if isinstance(parsed, list) else []
 
+    def _extract_clause_profile(self, req: CleanedRequirement) -> Dict[str, str]:
+        """Extracts actor, core feature phrase, precondition, domain action steps, expected outcomes, and tailored negative/security angles."""
+        text = req.clean_text.strip().rstrip(".")
+        lower = text.lower()
+
+        # Strip generic lead-ins for crisp readable scenario titles
+        core = re.sub(
+            r"^(?:the\s+system\s+(?:must|shall|should)\s+|system\s+(?:must|shall|should)\s+|"
+            r"users?\s+(?:can|must|shall|should)\s+|customers?\s+(?:can|must|shall|should)\s+|"
+            r"a\s+customer\s+(?:can|must|shall|should)\s+|administrators?\s+(?:can|must|shall|should)\s+|"
+            r"an\s+administrator\s+(?:can|must|shall|should)\s+|admin\s+(?:can|must|shall|should)\s+|"
+            r"allow\s+(?:users?|customers?|administrators?|admins?)\s+to\s+|provide\s+)",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        core_l = (core[:1].lower() + core[1:]) if core else lower
+        core_cap = (core[:1].upper() + core[1:]) if core else text
+
+        # Domain classification for realistic preconditions, steps, expected outcome & negative case
+        if any(k in lower for k in ("register", "registration", "sign up", "duplicate account")):
+            return {
+                "domain": "registration",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify successful user registration ({core_l})",
+                "precond": "Unauthenticated user is on the Registration page; test email and phone are unregistered.",
+                "pos_steps": (
+                    "1. Open the Registration form.\n"
+                    "2. Enter valid full name, email address, phone number, and compliant password.\n"
+                    "3. Submit the registration form and inspect account creation status."
+                ),
+                "pos_expected": "Account is created, confirmation is shown, and user profile is stored without errors.",
+                "neg_scen": f"Reject invalid or duplicate registration input ({req.req_id})",
+                "neg_steps": (
+                    "1. Open the Registration form.\n"
+                    "2. Leave mandatory fields blank or submit an invalid email / already-registered email.\n"
+                    "3. Click Submit and inspect validation feedback."
+                ),
+                "neg_expected": "Registration is blocked, clear field validation errors appear, and no duplicate user is created.",
+                "sec_scen": f"Protect password confidentiality during registration ({req.req_id})",
+                "sec_expected": "Password input stays masked in UI and raw password is never returned in API responses or logs.",
+            }
+
+        if any(k in lower for k in ("log in", "login", "log out", "logout", "forgot", "reset")):
+            return {
+                "domain": "auth",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify authentication workflow: {core_l}",
+                "precond": "Registered user account exists; login/recovery screen is accessible.",
+                "pos_steps": (
+                    "1. Open the Login or Password Recovery screen.\n"
+                    "2. Enter valid registered credentials or recovery email.\n"
+                    "3. Execute the authentication/recovery action and inspect session state."
+                ),
+                "pos_expected": "Authentication succeeds, active session token/reset flow completes cleanly, and protected navigation works.",
+                "neg_scen": f"Deny invalid credentials or expired recovery link ({req.req_id})",
+                "neg_steps": (
+                    "1. Open the Login or Password Recovery screen.\n"
+                    "2. Submit an incorrect password, unregistered email, or expired reset token.\n"
+                    "3. Inspect returned status and confirm access remains blocked."
+                ),
+                "neg_expected": "Login or reset fails safely with generic error messaging and without establishing an authenticated session.",
+                "sec_scen": f"Enforce session isolation and credential protection ({req.req_id})",
+                "sec_expected": "Unauthorized/logged-out tokens cannot access protected endpoints (HTTP 401/403) and secrets stay masked.",
+            }
+
+        if any(k in lower for k in ("administrative functions", "authorized users", "role", "admin")):
+            return {
+                "domain": "admin_rbac",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify authorized administrator capability: {core_l}",
+                "precond": "Authenticated administrator session is active on the Admin Dashboard.",
+                "pos_steps": (
+                    "1. Sign in with a verified Administrator account.\n"
+                    f"2. Perform administrative action: {core_cap}.\n"
+                    "3. Verify updated records persist cleanly across dashboard views."
+                ),
+                "pos_expected": f"Administrator completes '{core_l}' successfully and changes are saved cleanly.",
+                "neg_scen": f"Block non-admin user from performing '{core_l}'",
+                "neg_steps": (
+                    "1. Sign in as a standard Customer (non-admin) or unauthenticated user.\n"
+                    f"2. Attempt to access or trigger '{core_l}' via UI URL or API endpoint.\n"
+                    "3. Verify authorization enforcement and inspect response status."
+                ),
+                "neg_expected": "Access is strictly denied (HTTP 401/403) and administrative data remains unmodified.",
+                "sec_scen": f"Verify RBAC privilege boundary enforcement for {req.req_id}",
+                "sec_expected": "Standard customer tokens cannot escalate privileges or mutate administrative resources.",
+            }
+
+        if any(k in lower for k in ("catalogue", "catalog", "search", "filter", "sort", "variant", "recommended", "product details", "products with image")):
+            return {
+                "domain": "catalogue",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify product discovery behavior: {core_l}",
+                "precond": "Store catalogue contains active products with categories, prices, variants, ratings, and stock counts.",
+                "pos_steps": (
+                    "1. Open the Storefront / Product Catalogue page.\n"
+                    f"2. Execute product action: {core_cap}.\n"
+                    "3. Inspect displayed product cards/details, pricing, and metadata."
+                ),
+                "pos_expected": f"Catalogue updates accurately to satisfy '{core_l}' with correct product details and stock status.",
+                "neg_scen": f"Handle empty results or invalid filter/search query ({req.req_id})",
+                "neg_steps": (
+                    "1. Open the Storefront / Product Catalogue page.\n"
+                    "2. Submit a non-matching keyword ('zzznonexistent999') or inverted min>max price range.\n"
+                    "3. Observe system state and user guidance message."
+                ),
+                "neg_expected": "System displays a clean empty-state or validation message without runtime crashes or broken layout.",
+                "sec_scen": f"Sanitize search/filter query parameters ({req.req_id})",
+                "sec_expected": "Special characters/script payloads in search or filter fields are sanitized without XSS or SQL errors.",
+            }
+
+        if any(k in lower for k in ("cart", "wishlist", "quantity", "stock", "purchased")):
+            return {
+                "domain": "cart",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify shopping cart/wishlist rule: {core_l}",
+                "precond": "Product with available stock (> 0) exists in catalogue and shopper session is active.",
+                "pos_steps": (
+                    "1. Open a product with available inventory.\n"
+                    f"2. Execute cart/wishlist operation: {core_cap}.\n"
+                    "3. Inspect cart items, quantities, subtotal, discounts, and stock availability."
+                ),
+                "pos_expected": f"Cart/wishlist reflects '{core_l}' accurately with recalculated subtotal and verified stock state.",
+                "neg_scen": f"Reject invalid quantity or out-of-stock purchase ({req.req_id})",
+                "neg_steps": (
+                    "1. Select an out-of-stock item (stock = 0) or enter an invalid negative/excess quantity (-1 or stock + 10).\n"
+                    "2. Attempt to add/update cart or proceed to checkout.\n"
+                    "3. Verify stock/quantity validation and cart integrity."
+                ),
+                "neg_expected": "Invalid quantity or out-of-stock checkout is blocked with an explicit availability/quantity error message.",
+                "sec_scen": f"Prevent cart ownership tampering across user sessions ({req.req_id})",
+                "sec_expected": "Cart and wishlist mutations are isolated to the owning customer session.",
+            }
+
+        if any(k in lower for k in ("payment", "card", "upi", "gateway", "transaction", "cvv")):
+            return {
+                "domain": "payment",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify payment processing rule: {core_l}",
+                "precond": "Checkout summary is confirmed with valid delivery address and configured payment sandbox.",
+                "pos_steps": (
+                    "1. Proceed to Checkout -> Payment step.\n"
+                    f"2. Execute payment workflow: {core_cap}.\n"
+                    "3. Verify displayed payment status and recorded transaction reference."
+                ),
+                "pos_expected": f"Payment status and transaction reference are accurately handled per '{core_l}'.",
+                "neg_scen": f"Handle declined payment or raw credential rule ({req.req_id})",
+                "neg_steps": (
+                    "1. Proceed to Payment step on Checkout.\n"
+                    "2. Submit a declined/failed test payment instrument or invalid CVV.\n"
+                    "3. Inspect error handling, order status, and stored database fields."
+                ),
+                "neg_expected": "Failed payment displays a clear failure status, marks order unpaid, and stores zero raw card credentials.",
+                "sec_scen": f"Verify PCI-safe non-storage of sensitive card credentials ({req.req_id})",
+                "sec_expected": "Raw PAN/CVV card secrets are masked, tokenized, and never written to database records or server logs.",
+            }
+
+        if any(k in lower for k in ("checkout", "address", "coupon", "promotional", "recalculated", "unique order number", "review items")):
+            return {
+                "domain": "checkout",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify checkout validation & order calculation: {core_l}",
+                "precond": "Cart holds valid in-stock items and user is on the Checkout screen.",
+                "pos_steps": (
+                    "1. Open Checkout with active cart items.\n"
+                    f"2. Perform checkout action: {core_cap}.\n"
+                    "3. Verify server-side total recalculation, address/coupon validation, and order confirmation."
+                ),
+                "pos_expected": f"Checkout enforces '{core_l}' cleanly and generates accurate server-validated totals/order ID.",
+                "neg_scen": f"Reject invalid address, expired coupon, or tampered total ({req.req_id})",
+                "neg_steps": (
+                    "1. Open Checkout with active cart items.\n"
+                    "2. Leave delivery address invalid/missing, enter an expired coupon, or send a modified client total.\n"
+                    "3. Submit checkout and inspect validation / server-recalculated total."
+                ),
+                "neg_expected": "Invalid address/coupon is rejected clearly and order confirmation enforces authoritative server-side totals.",
+                "sec_scen": f"Prevent client-side price manipulation during checkout ({req.req_id})",
+                "sec_expected": "Server ignores tampered client price/discount values and recalculates totals strictly from backend rules.",
+            }
+
+        if any(k in lower for k in ("order history", "order status", "placed", "shipped", "delivered", "cancel", "return", "refund", "tracking")):
+            return {
+                "domain": "orders",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify order tracking & lifecycle state: {core_l}",
+                "precond": "Customer has placed at least one order present in Order History.",
+                "pos_steps": (
+                    "1. Navigate to My Orders -> Order Details.\n"
+                    f"2. Verify lifecycle behavior: {core_cap}.\n"
+                    "3. Check displayed status badge, history timestamps, and state transition."
+                ),
+                "pos_expected": f"Order view accurately reflects '{core_l}' with current lifecycle status and tracking details.",
+                "neg_scen": f"Reject invalid order state transition or unauthorized order lookup ({req.req_id})",
+                "neg_steps": (
+                    "1. Open an ineligible order (e.g., already Delivered/Cancelled) or another customer's order ID.\n"
+                    "2. Attempt unsupported state transition or access.\n"
+                    "3. Verify policy rejection message and unchanged order record."
+                ),
+                "neg_expected": "Unsupported cancellation/return or unauthorized lookup is rejected cleanly without altering order state.",
+                "sec_scen": f"Enforce customer ownership check on order history & tracking ({req.req_id})",
+                "sec_expected": "Users can only view or modify orders belonging to their authenticated account.",
+            }
+
+        if any(k in lower for k in ("review", "rate", "rating", "moderation", "notification", "email", "sms", "notify")):
+            return {
+                "domain": "engagement",
+                "core_l": core_l,
+                "core_cap": core_cap,
+                "pos_scen": f"Verify review/notification workflow: {core_l}",
+                "precond": "Eligible customer order/product exists and notification/review service is enabled.",
+                "pos_steps": (
+                    "1. Trigger or open the product review / notification event.\n"
+                    f"2. Execute requirement workflow: {core_cap}.\n"
+                    "3. Verify persisted rating/review display or dispatched notification content."
+                ),
+                "pos_expected": f"System completes '{core_l}' accurately and reflects the updated review or notification delivery.",
+                "neg_scen": f"Reject invalid rating value, spam review, or unverified purchase ({req.req_id})",
+                "neg_steps": (
+                    "1. Submit empty review text, out-of-range star rating (0 or 6), or review from an unpurchased product.\n"
+                    "2. Attempt submission.\n"
+                    "3. Verify validation error and moderation guard."
+                ),
+                "neg_expected": "Invalid/ineligible submission is rejected cleanly with no corrupted review or notification state.",
+                "sec_scen": f"Sanitize user-submitted review HTML/scripts ({req.req_id})",
+                "sec_expected": "HTML/script tags in review content are escaped safely without stored XSS.",
+            }
+
+        return {
+            "domain": "general",
+            "core_l": core_l,
+            "core_cap": core_cap,
+            "pos_scen": f"Verify expected behavior: {core_cap}",
+            "precond": f"Application environment is initialized and prerequisites for {req.location} are ready.",
+            "pos_steps": (
+                f"1. Open the module corresponding to '{req.location}'.\n"
+                f"2. Supply valid inputs and execute: {core_cap}.\n"
+                "3. Verify returned response, UI state, and persisted records."
+            ),
+            "pos_expected": f"System executes '{core_l}' cleanly with valid state and expected feedback.",
+            "neg_scen": f"Reject invalid or missing inputs for {core_l}",
+            "neg_steps": (
+                f"1. Open the module corresponding to '{req.location}'.\n"
+                "2. Submit missing mandatory fields, malformed values, or policy-violating input.\n"
+                "3. Verify error message clarity and unchanged backend state."
+            ),
+            "neg_expected": f"System rejects invalid input cleanly with an understandable error message and preserves data integrity.",
+            "sec_scen": f"Verify access and data protection enforcement for {req.req_id}",
+            "sec_expected": "Unauthorized access is blocked (401/403) and sensitive user data stays protected.",
+        }
+
     def _synthesize_grounded_test_cases(
         self,
         doc_id: str,
@@ -308,9 +567,8 @@ Return ONLY a valid JSON array where each object has these exact keys:
         target_count: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Grounded RAG test synthesis directly anchored to each FAISS-indexed requirement and retrieved context.
-        Generates Positive, Negative, Boundary Value, Functional, Validation, Exception Handling,
-        and Security (only where supported by requirements) without inventing unsupported rules.
+        Grounded RAG test synthesis anchored to each FAISS-indexed requirement and retrieved context.
+        Produces IEEE-grade scenarios, concrete steps, realistic test data, and clear expected results.
         """
         all_candidates: List[Dict[str, Any]] = []
 
@@ -321,22 +579,21 @@ Return ONLY a valid JSON array where each object has these exact keys:
             trace_snippet = req.clean_text + (f" | Related: {', '.join(related_refs)}" if related_refs else "")
 
             numbers = re.findall(r"\b\d+(?:\.\d+)?\b", req.clean_text)
-            short_req = req.clean_text[:90] + ("..." if len(req.clean_text) > 90 else "")
-            prio_main = "High" if req.importance_score >= 0.75 else ("Medium" if req.importance_score >= 0.5 else "Low")
+            prio_main = "High" if (req.importance_score >= 0.72 or req.has_security_context or req.has_negative_rule) else "Medium"
 
-            # If ambiguous / insufficient info -> flag explicitly instead of inventing behavior
+            # Ambiguous / insufficient requirements -> explicit Clarification test item (zero guessed rules)
             if req.is_ambiguous:
                 all_candidates.append({
                     "requirement_id": src_ref,
-                    "test_scenario": f"Clarification required before finalizing acceptance criteria for {req.req_id}",
-                    "description": f"Requirement statement lacks concrete testable thresholds: '{short_req}'",
-                    "preconditions": "Requirement review session with product/stakeholder team",
+                    "test_scenario": f"Clarification needed before automating acceptance checks ({req.req_id})",
+                    "description": f"Source requirement contains unquantified criteria: '{req.clean_text}'",
+                    "preconditions": "Stakeholder / QA requirement refinement review scheduled.",
                     "test_steps": (
-                        f"1. Inspect source requirement {req.req_id} ({req.location})\n"
-                        f"2. Identify missing quantitative thresholds or expected outcomes\n"
-                        f"3. Confirm exact pass/fail criteria before automating assertion"
+                        f"1. Review {req.req_id} in section '{req.location}'.\n"
+                        "2. Confirm concrete numeric thresholds, supported options, or policy window.\n"
+                        "3. Update acceptance criteria before writing automated assertions."
                     ),
-                    "test_data": "N/A - Pending requirement clarification",
+                    "test_data": "Pending stakeholder specification (do not assume unstated thresholds)",
                     "expected_result": f"[Needs Clarification] {req.ambiguity_reason}",
                     "test_type": "Validation",
                     "priority": "Medium",
@@ -346,84 +603,55 @@ Return ONLY a valid JSON array where each object has these exact keys:
                 })
                 continue
 
-            # Extract concrete test data hints ONLY from actual numbers/entities in the requirement
-            valid_data, invalid_data, boundary_data = self._derive_test_data(req.clean_text, numbers)
+            prof = self._extract_clause_profile(req)
+            valid_data, invalid_data, boundary_data = self._derive_test_data(req.clean_text, numbers, prof["domain"])
 
-            # 1. Functional / Positive test case
+            # 1. Positive / Functional Test Case
             all_candidates.append({
                 "requirement_id": src_ref,
-                "test_scenario": f"Verify functional flow: {short_req}",
-                "description": f"Validate that the system fulfills the primary requirement: {req.clean_text}",
-                "preconditions": f"System initialized; prerequisites for {req.req_id} are satisfied.",
-                "test_steps": (
-                    f"1. Prepare valid inputs matching {req.req_id}\n"
-                    f"2. Execute the workflow specified by: '{short_req}'\n"
-                    f"3. Inspect system response and persisted state"
-                ),
+                "test_scenario": prof["pos_scen"],
+                "description": f"Verify primary functional flow for: {req.clean_text}",
+                "preconditions": prof["precond"],
+                "test_steps": prof["pos_steps"],
                 "test_data": valid_data,
-                "expected_result": f"System completes operation successfully matching requirement: {short_req}",
-                "test_type": "Positive",
+                "expected_result": prof["pos_expected"],
+                "test_type": "Positive" if req.category in ("Functional", "Acceptance Criteria") else "Functional",
                 "priority": prio_main,
                 "needs_clarification": False,
                 "clarification_note": "",
                 "source_traceability": trace_snippet,
             })
 
-            # 2. Functional end-to-end verification (for high-importance or multi-clause requirements)
-            if req.importance_score >= 0.65 or len(req.clean_text.split()) >= 9:
-                all_candidates.append({
-                    "requirement_id": src_ref,
-                    "test_scenario": f"Verify functional state & integration behavior for {req.req_id}",
-                    "description": f"Confirm end-to-end functional outcome and state persistence for: {req.clean_text}",
-                    "preconditions": "Clean test environment with valid user/system state.",
-                    "test_steps": (
-                        f"1. Set up baseline state for {req.req_id}\n"
-                        f"2. Trigger primary action with valid data\n"
-                        f"3. Verify output state aligns with {req.req_id}" + (f" and related {related_refs[0]}" if related_refs else "")
-                    ),
-                    "test_data": valid_data,
-                    "expected_result": f"Functional output and downstream state match {req.req_id} without side effects.",
-                    "test_type": "Functional",
-                    "priority": prio_main,
-                    "needs_clarification": False,
-                    "clarification_note": "",
-                    "source_traceability": trace_snippet,
-                })
-
-            # 3. Validation / Negative test case
+            # 2. Negative / Validation Test Case
             all_candidates.append({
                 "requirement_id": src_ref,
-                "test_scenario": f"Reject invalid input violating {req.req_id}",
-                "description": f"Verify validation rejects malformed, empty, or policy-violating input for: {req.clean_text}",
-                "preconditions": f"Target input/endpoint for {req.req_id} is accessible.",
-                "test_steps": (
-                    f"1. Supply invalid/non-conforming data ({invalid_data})\n"
-                    f"2. Submit request or trigger validation\n"
-                    f"3. Verify operation is blocked and state remains unchanged"
-                ),
+                "test_scenario": prof["neg_scen"],
+                "description": f"Verify validation and error handling when inputs/conditions violate: {req.clean_text}",
+                "preconditions": prof["precond"],
+                "test_steps": prof["neg_steps"],
                 "test_data": invalid_data,
-                "expected_result": "Validation rejects the input with a clear error message and prevents invalid state change.",
-                "test_type": "Negative" if req.has_negative_rule else "Validation",
-                "priority": "High" if (req.has_negative_rule or req.has_constraints) else "Medium",
+                "expected_result": prof["neg_expected"],
+                "test_type": "Negative" if (req.has_negative_rule or prof["domain"] in ("admin_rbac", "payment", "cart", "checkout")) else "Validation",
+                "priority": "High" if (req.has_negative_rule or req.has_constraints or prof["domain"] in ("admin_rbac", "payment")) else "Medium",
                 "needs_clarification": False,
                 "clarification_note": "",
                 "source_traceability": trace_snippet,
             })
 
-            # 4. Boundary Value test case (especially when numeric bounds/limits/lengths are mentioned)
+            # 3. Boundary Value Test Case (only when concrete numbers, limits, sizes, or ranges exist)
             if req.has_constraints or numbers:
                 all_candidates.append({
                     "requirement_id": src_ref,
-                    "test_scenario": f"Verify boundary thresholds ({', '.join(numbers[:3]) or 'min/max'}) for {req.req_id}",
-                    "description": f"Test exact lower, upper, and out-of-range boundary values defined in: {req.clean_text}",
-                    "preconditions": "System ready to evaluate boundary conditions.",
+                    "test_scenario": f"Verify boundary thresholds ({', '.join(numbers[:3]) or 'min/max'}) for {prof['core_l'][:65]}",
+                    "description": f"Validate exact inclusive min/max and adjacent out-of-range limits in: {req.clean_text}",
+                    "preconditions": prof["precond"],
                     "test_steps": (
-                        f"1. Submit exact boundary values ({boundary_data})\n"
-                        f"2. Submit out-of-bounds value just outside stated limit\n"
-                        f"3. Confirm in-range limits pass and out-of-bounds values are rejected"
+                        f"1. Submit exact valid boundary inputs ({boundary_data}).\n"
+                        "2. Submit values immediately outside permitted lower and upper limits.\n"
+                        "3. Confirm inclusive limits pass and out-of-range inputs return clear validation errors."
                     ),
                     "test_data": boundary_data,
-                    "expected_result": "Exact permitted boundary values succeed; out-of-range boundary values fail validation.",
+                    "expected_result": "Inclusive minimum/maximum bounds pass validation; values outside bounds fail cleanly.",
                     "test_type": "Boundary Value",
                     "priority": "High",
                     "needs_clarification": False,
@@ -431,20 +659,20 @@ Return ONLY a valid JSON array where each object has these exact keys:
                     "source_traceability": trace_snippet,
                 })
 
-            # 5. Exception Handling test case (when negative/error/failure/limit rules exist)
-            if req.has_negative_rule or req.has_constraints:
+            # 4. Exception Handling Test Case (when failure/error/rejection/payment/recovery rules apply)
+            if req.has_negative_rule or prof["domain"] in ("payment", "checkout"):
                 all_candidates.append({
                     "requirement_id": src_ref,
-                    "test_scenario": f"Verify exception handling when constraint fails in {req.req_id}",
-                    "description": f"Ensure controlled error/exception handling is triggered without crash for: {req.clean_text}",
-                    "preconditions": "System configured to capture exceptions and error logs.",
+                    "test_scenario": f"Verify graceful exception recovery for {prof['core_l'][:65]}",
+                    "description": f"Ensure controlled error recovery without data corruption for: {req.clean_text}",
+                    "preconditions": prof["precond"],
                     "test_steps": (
-                        f"1. Trigger failure/error condition stated in {req.req_id}\n"
-                        f"2. Observe exception or error status returned\n"
-                        f"3. Verify graceful recovery and no partial writes"
+                        f"1. Trigger failure or rejected submission condition ({invalid_data}).\n"
+                        "2. Capture API/UI error response and transaction state.\n"
+                        "3. Confirm clear user message is shown with zero partial/corrupted state changes."
                     ),
                     "test_data": invalid_data,
-                    "expected_result": "System raises/returns the specified error cleanly with no unhandled crash or data corruption.",
+                    "expected_result": "System handles exception cleanly, logs/displays readable error status, and leaves persisted state intact.",
                     "test_type": "Exception Handling",
                     "priority": "High",
                     "needs_clarification": False,
@@ -452,20 +680,20 @@ Return ONLY a valid JSON array where each object has these exact keys:
                     "source_traceability": trace_snippet,
                 })
 
-            # 6. Security test case ONLY where explicitly supported by requirement
+            # 5. Security Test Case (strictly ONLY when requirement mentions security/auth/access/card secrets)
             if req.has_security_context:
                 all_candidates.append({
                     "requirement_id": src_ref,
-                    "test_scenario": f"Verify security & access enforcement for {req.req_id}",
-                    "description": f"Validate authentication/authorization/data-protection rule stated in: {req.clean_text}",
-                    "preconditions": "Unauthenticated or unauthorized test actor prepared.",
+                    "test_scenario": prof["sec_scen"],
+                    "description": f"Validate security control grounded in: {req.clean_text}",
+                    "preconditions": "Security test session ready (unauthenticated / low-privilege actor & network trace).",
                     "test_steps": (
-                        f"1. Attempt operation without valid credentials/token or with insufficient role\n"
-                        f"2. Verify access is denied (401/403 or auth failure)\n"
-                        f"3. Verify sensitive fields/secrets are not exposed in response"
+                        "1. Attempt restricted operation without valid credentials/role or inspect sensitive payload fields.\n"
+                        "2. Verify HTTP authorization check (401/403) or secret/credential protection.\n"
+                        "3. Confirm no plaintext passwords, tokens, or card secrets appear in UI, responses, or logs."
                     ),
-                    "test_data": "Expired/invalid token or unauthorized user role",
-                    "expected_result": "Access is strictly denied; sensitive data remains protected per security requirement.",
+                    "test_data": invalid_data if prof["domain"] in ("admin_rbac", "payment") else "Expired/invalid token or unprivileged role",
+                    "expected_result": prof["sec_expected"],
                     "test_type": "Security",
                     "priority": "High",
                     "needs_clarification": False,
@@ -653,7 +881,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
             "requirement_categories": req_categories,
         }
 
-    def _derive_test_data(self, req_text: str, numbers: List[str]) -> Tuple[str, str, str]:
+    def _derive_test_data(self, req_text: str, numbers: List[str], domain: str = "general") -> Tuple[str, str, str]:
         lower = req_text.lower()
         if len(numbers) >= 2:
             n1, n2 = numbers[0], numbers[1]
@@ -669,7 +897,7 @@ Return ONLY a valid JSON array where each object has these exact keys:
                 b_hi = str(int(above)) if above.is_integer() else str(above)
                 return (
                     f"Valid value within [{lo_s}, {hi_s}], e.g. {mid_s}",
-                    f"Out-of-range value: {b_hi} or empty/null input",
+                    f"Out-of-range value: {b_hi} or {b_lo} (empty/null also tested)",
                     f"Min={lo_s}, Max={hi_s}, BelowMin={b_lo}, AboveMax={b_hi}",
                 )
             except Exception:
@@ -691,17 +919,72 @@ Return ONLY a valid JSON array where each object has these exact keys:
             except Exception:
                 pass
 
+        if domain == "registration":
+            return (
+                'name="Aarav Sharma", email="aarav@example.com", phone="+919876543210", password="ValidPass#2026"',
+                'name="", email="invalid-email@@", phone="12", password="" (or already registered email)',
+                "Min/max password length and 10-digit phone number bounds",
+            )
+        if domain == "auth":
+            return (
+                'email="customer@example.com", password="ValidPass#2026"',
+                'email="customer@example.com", password="WrongPassword!" (or expired reset token)',
+                "Exact min/max password length boundary",
+            )
+        if domain == "admin_rbac":
+            return (
+                'role="Admin", auth_token="Bearer <valid_admin_jwt>"',
+                'role="Customer" / unauthenticated request without admin privileges',
+                "Admin token vs. non-admin customer token",
+            )
+        if domain == "catalogue":
+            return (
+                'keyword="Wireless Headphones", sort="price_asc", category="Electronics"',
+                'keyword="zzznonexistent999", price_min=5000, price_max=100',
+                "Price range bounds (min=0, max=99999) and 1-char vs 100-char search query",
+            )
+        if domain == "cart":
+            return (
+                'product_id="SKU-104", quantity=2 (available_stock=10)',
+                'product_id="SKU-104", quantity=-1 (or product with stock=0)',
+                "quantity=1 (min), quantity=available_stock (max), quantity=available_stock+1",
+            )
+        if domain == "payment":
+            return (
+                'method="UPI / Sandbox Test Card", amount=1499.00, currency="INR"',
+                'card="DECLINED_TEST_CARD", cvv="000" (raw CVV must not be stored)',
+                "Min payable order amount (1.00) vs zero/negative amount",
+            )
+        if domain == "checkout":
+            return (
+                'address_id="ADDR-01", coupon="SAVE10", server_subtotal=1499.00',
+                'address_id="" (missing), coupon="EXPIRED_CODE", tampered_client_total=1.00',
+                "Valid 0%-100% coupon discount boundary vs >100% rejection",
+            )
+        if domain == "orders":
+            return (
+                'order_id="ORD-2026-1001", status="Confirmed"',
+                'order_id="ORD-DELIVERED-99" (ineligible status) or foreign customer order_id',
+                "Cancellation before shipment vs after delivery deadline",
+            )
+        if domain == "engagement":
+            return (
+                'order_id="ORD-1001", rating=5, comment="Great build quality", notify_channel="email"',
+                'rating=0 (or 6), comment="", or unpurchased product review submission',
+                "Rating boundaries: min=1, max=5, below=0, above=6",
+            )
+
         if "email" in lower:
-            return ("user@example.com", "invalid-email@@, '' (empty)", "Max length email boundary (254 chars)")
+            return ('email="user@example.com"', 'email="invalid-email@@" or empty string', "254-char max email length boundary")
         if "password" in lower:
-            return ("ValidPass#2026", "short / blank password", "Exact min/max password length")
+            return ('password="ValidPass#2026"', 'password="" or weak short password', "Exact min/max password length")
         if any(w in lower for w in ("file", "pdf", "docx", "csv", "xlsx", "upload")):
             return ("Valid supported document file", "Empty 0-byte or unsupported .exe file", "Max allowed file size boundary")
 
         return (
-            "Valid input matching requirement conditions",
-            "Empty, null, or malformed input",
-            "Lower and upper limit test values",
+            f"Valid payload & active state satisfying requirement rules",
+            f"Empty, malformed, or policy-violating input triggering validation error",
+            "Lower and upper input limit boundaries",
         )
 
     def _deduplicate_and_number(

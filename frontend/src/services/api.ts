@@ -15,8 +15,33 @@ import {
 
 const API_BASE = '/api';
 
+async function fetchWithRetry(
+  url: string,
+  options: RequestInit = {},
+  retries = 2,
+  delayMs = 2000
+): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, options);
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, delayMs * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, delayMs * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Backend server is unreachable or starting up.');
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${API_BASE}${endpoint}`, {
+  const res = await fetchWithRetry(`${API_BASE}${endpoint}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
@@ -246,7 +271,7 @@ export const api = {
     if (targetCount !== undefined) {
       formData.append('target_count', String(targetCount));
     }
-    const res = await fetch(`${API_BASE}/rag/generate`, {
+    const res = await fetchWithRetry(`${API_BASE}/rag/generate`, {
       method: 'POST',
       body: formData,
     });

@@ -245,15 +245,23 @@ class DataCleaner:
         if ambiguous_matches and not has_constraints:
             is_ambiguous = True
             unique_terms = ", ".join(sorted(set(m.lower() for m in ambiguous_matches)))
-            ambiguity_reason = (
-                f"Contains unquantified/vague term(s) ({unique_terms}) without concrete acceptance thresholds or measurable criteria."
-            )
-        elif len(text.split()) < 5 and not has_constraints:
+            hints = []
+            if any(t in lower for t in ("fast", "quick", "quickly", "responsive")):
+                hints.append("define measurable latency SLA (e.g., page load <= 2.0s)")
+            if any(t in lower for t in ("user-friendly", "user friendly", "simple", "easy", "nice", "good")):
+                hints.append("define objective UX/accessibility acceptance criteria")
+            if any(t in lower for t in ("as applicable", "when available", "where applicable")):
+                hints.append("enumerate exact eligibility conditions and fallback UI state")
+            if "store policy" in lower:
+                hints.append("specify exact cancellation/return window days and refund rules")
+            guidance = "; ".join(hints) if hints else "specify concrete acceptance thresholds or numeric criteria"
+            ambiguity_reason = f"Contains vague term(s) ({unique_terms}); {guidance}."
+        elif len(text.split()) < 4 and not has_constraints and not CRITICAL_SIGNAL_PATTERN.search(text):
             is_ambiguous = True
-            ambiguity_reason = "Requirement statement is too brief and lacks clear actor, action, or expected outcome."
+            ambiguity_reason = "Requirement fragment is too brief and lacks a clear actor, action, or expected outcome."
         elif re.search(r"\b(as applicable|when available|according to store policy)\b", lower):
             is_ambiguous = True
-            ambiguity_reason = "References external/unspecified rules ('as applicable', 'when available', or 'store policy') that need concrete definitions."
+            ambiguity_reason = "References unspecified policy/condition ('as applicable', 'when available', or 'store policy'); clarify exact rules."
 
         score = 0.45
         if CRITICAL_SIGNAL_PATTERN.search(text):
