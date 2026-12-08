@@ -650,9 +650,33 @@ def test_paste_text_quantity_crud_pdf_docx_and_selected_exports():
     assert res_bulk.status_code == 200
     assert len(res_bulk.json()["test_cases"]) == 5
 
+    # Context-grounded RAG Question Answering endpoint
+    res_qa = client.post(
+        f"/api/rag/qa/{doc_id}",
+        json={"question": "What password length rules apply?", "top_k": 5},
+    )
+    assert res_qa.status_code == 200
+    qa_data = res_qa.json()
+    assert qa_data["doc_id"] == doc_id
+    assert qa_data["grounded"] is True
+    assert len(qa_data["answer"]) > 10
+    assert len(qa_data["citations"]) > 0
+
+    # Clean up generated run
     res_del_run = client.delete(f"/api/rag/runs/{doc_id}")
     assert res_del_run.status_code == 200
     assert client.get(f"/api/rag/runs/{doc_id}").status_code == 404
+
+
+def test_spa_routes_and_security_headers():
+    """Verify SPA client routes serve index.html when built and include security headers."""
+    for path in ["/dashboard", "/upload", "/generate", "/rag-qa", "/test-cases", "/unknown-route"]:
+        res = client.get(path)
+        assert res.status_code == 200
+        assert res.headers.get("x-content-type-options") == "nosniff"
+        assert res.headers.get("x-frame-options") == "SAMEORIGIN"
+        assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
 
 
 

@@ -14,7 +14,8 @@ import {
   RagGeneratedTestCase,
 } from '../types';
 
-const API_BASE = '/api';
+const envApiBase = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL;
+export const API_BASE = (envApiBase ? envApiBase.replace(/\/+$/, '') : '/api');
 
 async function fetchWithRetry(
   url: string,
@@ -337,6 +338,34 @@ export const api = {
       }>;
     }>(`/rag/search/${docId}?query=${encodeURIComponent(query)}&top_k=${topK}`, {
       method: 'POST',
+    }),
+  askRagQuestion: (docId: string, question: string, topK = 5) =>
+    request<{
+      doc_id: string;
+      question: string;
+      grounded: boolean;
+      answer: string;
+      citations: Array<{
+        req_id: string;
+        source_file: string;
+        location: string;
+        clean_text: string;
+        importance_score: number;
+        is_ambiguous: boolean;
+        ambiguity_reason: string;
+        score: number;
+      }>;
+      related_test_cases: Array<{
+        test_case_id: string;
+        title: string;
+        test_type: string;
+        priority: string;
+        requirement_id: string;
+      }>;
+      encoder_backend: string;
+    }>(`/rag/qa/${docId}`, {
+      method: 'POST',
+      body: JSON.stringify({ question, top_k: topK }),
     }),
   adjustRagRun: (
     docId: string,

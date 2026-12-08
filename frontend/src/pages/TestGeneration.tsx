@@ -8,7 +8,7 @@ import {
   AppSettings,
 } from '../types';
 import { api } from '../services/api';
-import { StudioSidebar, StudioTab } from '../components/StudioSidebar';
+import { StudioSidebar, StudioTab, TAB_TO_PATH, pathToStudioTab } from '../components/StudioSidebar';
 import { WorkflowStepper } from '../components/WorkflowStepper';
 import {
   Sparkles,
@@ -42,6 +42,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileType2,
+  MessageSquareText,
 } from 'lucide-react';
 
 interface TestGenerationProps {
@@ -89,7 +90,25 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
   mobileNavOpen = false,
   onCloseMobileNav = () => {},
 }) => {
-  const [activeTab, setActiveTab] = useState<StudioTab>('home');
+  const [activeTab, setActiveTabState] = useState<StudioTab>(() =>
+    typeof window !== 'undefined' ? pathToStudioTab(window.location.pathname) : 'home'
+  );
+
+  const setActiveTab = (next: Exclude<StudioTab, 'not_found'>) => {
+    setActiveTabState(next);
+    const targetPath = TAB_TO_PATH[next];
+    if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
+      window.history.pushState({ tab: next }, '', targetPath);
+    }
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveTabState(pathToStudioTab(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [filePreviewText, setFilePreviewText] = useState<string>('');
   const [uploadMode, setUploadMode] = useState<'file' | 'paste'>('file');
@@ -127,6 +146,14 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     }>
   >([]);
   const [isSearchingRag, setIsSearchingRag] = useState(false);
+  const [ragQuestion, setRagQuestion] = useState<string>('');
+  const [isAskingAi, setIsAskingAi] = useState(false);
+  const [ragAnswer, setRagAnswer] = useState<{
+    answer: string;
+    grounded: boolean;
+    citations: Array<{ req_id: string; location: string; clean_text: string; score: number }>;
+    related_test_cases: Array<{ test_case_id: string; title: string; test_type: string; priority: string }>;
+  } | null>(null);
 
   // Test Cases Management Table state (Section 6D & 6E)
   const [tcSearch, setTcSearch] = useState<string>('');
@@ -196,7 +223,7 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     }
   };
 
-  const handleLoadSavedRun = async (docId: string, jumpToTab?: StudioTab) => {
+  const handleLoadSavedRun = async (docId: string, jumpToTab?: Exclude<StudioTab, 'not_found'>) => {
     if (!docId) return;
     try {
       setIsProcessing(true);
@@ -510,6 +537,21 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
     }
   };
 
+  const handleAskRagQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!result || !ragQuestion.trim()) return;
+    try {
+      setIsAskingAi(true);
+      setErrorMsg(null);
+      const res = await api.askRagQuestion(result.doc_id, ragQuestion.trim(), 5);
+      setRagAnswer(res);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'RAG Question Answering failed.');
+    } finally {
+      setIsAskingAi(false);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
@@ -675,7 +717,40 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         onOpenCodeTools={onOpenCodeTools}
       />
 
-      <div className="flex-1 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div className="flex-1 px-4 sm:px-6 lg:px-8 py-5 space-y-5">
+        {/* Colourful Horizontal Tab Strip (Quick Jump on All Viewports) */}
+        <div className="flex flex-wrap items-center gap-1.5 bg-white p-2 rounded-2xl border border-slate-200/90 shadow-sm">
+          {(
+            [
+              { id: 'home', label: 'Dashboard' },
+              { id: 'upload', label: 'Upload & Paste' },
+              { id: 'generate', label: 'Generate & Qty' },
+              { id: 'requirements', label: 'Requirements & RAG' },
+              { id: 'testcases', label: 'Test Cases' },
+              { id: 'traceability', label: 'Traceability' },
+              { id: 'reports', label: 'Downloads' },
+              { id: 'history', label: 'History' },
+              { id: 'settings', label: 'Settings & Help' },
+            ] as const
+          ).map((t) => {
+            const isActive = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                  isActive
+                    ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-sm shadow-indigo-500/30'
+                    : 'text-slate-600 hover:text-indigo-700 hover:bg-indigo-50/80'
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
         {/* Notifications */}
         {errorMsg && (
           <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs sm:text-sm text-rose-800 flex items-center justify-between gap-3">
@@ -721,35 +796,35 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
         {activeTab === 'home' && (
           <div className="space-y-6">
             {/* Welcome & Quick Actions Banner */}
-            <div className="saas-card p-6 bg-gradient-to-r from-[#0f172a] via-indigo-950 to-violet-900 text-white flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-              <div className="space-y-1.5 max-w-2xl">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-white/10 text-indigo-200 border border-white/15">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+            <div className="saas-card p-6 sm:p-7 bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-700 border-transparent text-white shadow-xl shadow-indigo-600/20 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="space-y-2 max-w-2xl">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-white/15 text-white border border-white/25 backdrop-blur-sm">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
                   Retrieval-Augmented QA Generation Platform
                 </span>
-                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                   Welcome to RAG TestCase Studio
                 </h2>
-                <p className="text-xs sm:text-sm text-slate-300">
+                <p className="text-xs sm:text-sm text-blue-100 leading-relaxed">
                   Upload or paste software requirements, retrieve grounded context via FAISS, dynamically scale test counts, edit steps, and export to Excel, CSV, PDF, or Word.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2.5 shrink-0">
+              <div className="flex flex-wrap gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveTab('upload')}
-                  className="px-4 py-2.5 rounded-xl bg-white text-slate-900 hover:bg-slate-100 text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-sm transition-colors"
+                  className="px-4 py-2.5 rounded-xl bg-white text-indigo-900 hover:bg-blue-50 text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-md transition-all"
                 >
-                  <UploadCloud className="w-4 h-4 text-violet-700" />
+                  <UploadCloud className="w-4 h-4 text-blue-600" />
                   Upload / Paste SRS
                 </button>
                 <button
                   type="button"
                   onClick={handleTrySample}
                   disabled={isProcessing}
-                  className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors disabled:opacity-50"
+                  className="px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 text-xs sm:text-sm font-bold inline-flex items-center gap-2 backdrop-blur-sm transition-all disabled:opacity-50"
                 >
-                  <Sparkles className="w-4 h-4" />
+                  <Sparkles className="w-4 h-4 text-amber-300" />
                   Run Sample SRS
                 </button>
               </div>
@@ -769,34 +844,54 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
               }}
             />
 
-            {/* Dashboard Metrics */}
+            {/* Colourful Dashboard KPI Metrics */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="saas-card p-5">
-                <div className="text-xs font-semibold text-slate-500">Saved Documents</div>
-                <div className="text-3xl font-extrabold text-slate-900 mt-1">{recentRuns.length}</div>
+              <div className="saas-card saas-card-hover p-5 border-t-4 border-t-blue-600">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wider text-blue-700">Saved Documents</div>
+                  <span className="w-8 h-8 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
+                    <FileText className="w-4 h-4" />
+                  </span>
+                </div>
+                <div className="text-3xl font-extrabold text-slate-900 mt-2">{recentRuns.length}</div>
                 <div className="text-[11px] text-slate-500 mt-1">Persisted SRS sessions</div>
               </div>
-              <div className="saas-card p-5">
-                <div className="text-xs font-semibold text-violet-700">Total Stored Test Cases</div>
-                <div className="text-3xl font-extrabold text-violet-900 mt-1">
+              <div className="saas-card saas-card-hover p-5 border-t-4 border-t-violet-600">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wider text-violet-700">Stored Test Cases</div>
+                  <span className="w-8 h-8 rounded-xl bg-violet-50 text-violet-600 flex items-center justify-center">
+                    <Sparkles className="w-4 h-4" />
+                  </span>
+                </div>
+                <div className="text-3xl font-extrabold text-violet-950 mt-2">
                   {totalStoredTestsAcrossRuns || testCases.length}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-1">
                   Active suite: {testCases.length} test cases
                 </div>
               </div>
-              <div className="saas-card p-5">
-                <div className="text-xs font-semibold text-emerald-700">Active Coverage &amp; Grounding</div>
-                <div className="text-3xl font-extrabold text-emerald-700 mt-1">
+              <div className="saas-card saas-card-hover p-5 border-t-4 border-t-emerald-600">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wider text-emerald-700">Coverage &amp; Grounding</div>
+                  <span className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </span>
+                </div>
+                <div className="text-3xl font-extrabold text-emerald-700 mt-2">
                   {result ? `${quality?.requirement_coverage_pct ?? 100}%` : '—'}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-1">
                   {result ? `${quality?.grounding_score_pct ?? 100}% RAG grounded` : 'Run an SRS to measure'}
                 </div>
               </div>
-              <div className="saas-card p-5">
-                <div className="text-xs font-semibold text-amber-700">Clarifications &amp; Hygiene</div>
-                <div className="text-3xl font-extrabold text-amber-800 mt-1">
+              <div className="saas-card saas-card-hover p-5 border-t-4 border-t-amber-500">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wider text-amber-700">Clarifications &amp; Hygiene</div>
+                  <span className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                    <AlertTriangle className="w-4 h-4" />
+                  </span>
+                </div>
+                <div className="text-3xl font-extrabold text-amber-700 mt-2">
                   {result ? result.summary.insufficient_info_count : 0}
                 </div>
                 <div className="text-[11px] text-slate-500 mt-1">
@@ -874,32 +969,61 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                 )}
               </div>
 
-              <div className="xl:col-span-5 saas-card p-6 space-y-3 bg-gradient-to-br from-white via-white to-indigo-50/40">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-[#0f172a] text-white flex items-center justify-center">
-                    <BookOpen className="w-4 h-4 text-violet-300" />
+              <div className="xl:col-span-5 saas-card p-6 space-y-4 bg-gradient-to-br from-white via-white to-indigo-50/40">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <BarChart3 className="w-5 h-5 text-violet-600" />
+                    <h3 className="text-sm font-bold text-slate-900">Coverage Charts &amp; Quick Actions</h3>
                   </div>
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">About This Platform</h3>
-                    <p className="text-[11px] text-slate-500">End-to-end RAG QA Architecture</p>
-                  </div>
+                  <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full">
+                    {result ? `${testCases.length} Cases` : 'Ready'}
+                  </span>
                 </div>
-                <ul className="space-y-2 text-xs text-slate-600">
-                  {[
-                    ['Document Extraction & Cleaning', 'Parses PDF (including OCR), DOCX, TXT, CSV, XLSX while removing duplicates.'],
-                    ['RAG Vector Indexing', 'Chunks requirements and indexes embeddings in FAISS for semantic retrieval.'],
-                    ['Accurate Test Generation', 'Creates Positive, Negative, Boundary, EP, Integration, Security & Edge cases.'],
-                    ['Dynamic Quantity & Editing', 'Increase/decrease/set counts, edit 13 structured fields, or delete rows.'],
-                    ['Multi-Format Exports', 'Exports All or Selected test cases to Excel, CSV, PDF, and Word DOCX.'],
-                  ].map(([title, desc]) => (
-                    <li key={title} className="flex items-start gap-2">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-violet-600 shrink-0 mt-0.5" />
-                      <span>
-                        <strong className="text-slate-900">{title}:</strong> {desc}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
+
+                {result ? (
+                  <div className="space-y-2.5">
+                    {Object.entries(result.summary.test_cases_by_category)
+                      .slice(0, 6)
+                      .map(([cat, cnt]) => {
+                        const pct = Math.max(6, Math.round((cnt / Math.max(1, testCases.length)) * 100));
+                        return (
+                          <div key={cat} className="space-y-1">
+                            <div className="flex justify-between text-xs font-semibold text-slate-700">
+                              <span>{cat}</span>
+                              <span className="font-mono text-indigo-800">{cnt} ({pct}%)</span>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-gradient-to-r from-blue-600 to-violet-600"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                ) : (
+                  <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+                    Upload an SRS file or run the Sample SRS to populate live coverage charts.
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('requirements')}
+                    className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <MessageSquareText className="w-3.5 h-3.5" /> Ask RAG AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('testcases')}
+                    className="px-3 py-2 rounded-xl bg-violet-50 hover:bg-violet-100 text-violet-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" /> Scale Quantity
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1313,10 +1437,72 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
           </div>
         )}
 
-        {/* ==================== REQUIREMENTS & LIVE RAG RETRIEVAL ==================== */}
+        {/* ==================== RAG QUESTION ANSWERING & REQUIREMENTS ==================== */}
         {activeTab === 'requirements' &&
           (result ? (
             <div className="space-y-6">
+              {/* Context-Grounded Ask AI Panel */}
+              <div className="saas-card p-6 space-y-4 border-t-4 border-t-violet-600">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                      <MessageSquareText className="w-4 h-4 text-violet-600" />
+                      RAG Question Answering (Ask AI)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Ask questions strictly answered from FAISS-retrieved chunks of <strong className="text-slate-700">{result.filename}</strong>
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleAskRagQuestion} className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={ragQuestion}
+                    onChange={(e) => setRagQuestion(e.target.value)}
+                    placeholder="Ask anything about the SRS (e.g. 'What password rules apply?', 'How does checkout validate stock?')..."
+                    className="flex-1 min-w-[240px] px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-900 focus:border-violet-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isAskingAi || !ragQuestion.trim()}
+                    className="btn-royal px-5 py-2.5 text-xs sm:text-sm"
+                  >
+                    <Sparkles className={`w-4 h-4 ${isAskingAi ? 'animate-spin' : ''}`} />
+                    <span>{isAskingAi ? 'Analyzing...' : 'Ask AI'}</span>
+                  </button>
+                </form>
+
+                {ragAnswer && (
+                  <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-4 space-y-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-indigo-950">Grounded Answer</span>
+                      <span className={`px-2 py-0.5 rounded-full font-semibold ${ragAnswer.grounded ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                        {ragAnswer.grounded ? 'Citation Verified' : 'Insufficient Context'}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-800 whitespace-pre-line leading-relaxed">
+                      {ragAnswer.answer}
+                    </p>
+                    {ragAnswer.related_test_cases.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-indigo-200/80">
+                        <span className="text-[11px] font-semibold text-indigo-900 mr-1">Linked Tests:</span>
+                        {ragAnswer.related_test_cases.map((tc) => (
+                          <button
+                            key={tc.test_case_id}
+                            type="button"
+                            onClick={() => setActiveTab('testcases')}
+                            className="px-2 py-0.5 rounded bg-white border border-indigo-200 font-mono text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+                          >
+                            {tc.test_case_id}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Live FAISS Search Panel */}
               <div className="saas-card p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2098,27 +2284,24 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {(['xlsx', 'csv', 'pdf', 'docx'] as const).map((fmt) => (
-                      <a
+                      <button
                         key={fmt}
-                        href={
-                          selectedTcIds.length > 0
-                            ? api.ragExportUrl(result.doc_id, fmt, selectedTcIds)
-                            : undefined
-                        }
-                        onClick={(e) => {
+                        type="button"
+                        onClick={() => {
                           if (selectedTcIds.length === 0) {
-                            e.preventDefault();
                             setActiveTab('testcases');
+                          } else {
+                            window.location.assign(api.ragExportUrl(result.doc_id, fmt, selectedTcIds));
                           }
                         }}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                           selectedTcIds.length > 0
                             ? 'bg-white border-indigo-300 text-indigo-900 hover:bg-indigo-100'
-                            : 'bg-white/60 border-slate-200 text-slate-400 cursor-pointer'
+                            : 'bg-white/60 border-slate-200 text-slate-500 hover:bg-white'
                         }`}
                       >
                         Selected {fmt.toUpperCase()}
-                      </a>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -2310,6 +2493,24 @@ export const TestGeneration: React.FC<TestGenerationProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ==================== 404 UNKNOWN ROUTE FALLBACK ==================== */}
+        {activeTab === 'not_found' && (
+          <div className="saas-card p-10 text-center space-y-4 max-w-xl mx-auto">
+            <div className="text-4xl font-extrabold text-indigo-700 font-mono">404</div>
+            <h2 className="text-lg font-bold text-slate-900">Page Not Found</h2>
+            <p className="text-xs sm:text-sm text-slate-500">
+              The requested workspace route does not exist. Use the sidebar or button below to return cleanly.
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveTab('home')}
+              className="btn-royal px-5 py-2.5 text-xs sm:text-sm"
+            >
+              Return to Dashboard
+            </button>
           </div>
         )}
       </div>

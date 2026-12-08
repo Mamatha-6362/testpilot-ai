@@ -3,7 +3,7 @@ import {
   LayoutDashboard,
   UploadCloud,
   Sparkles,
-  FileText,
+  MessageSquareText,
   ClipboardCheck,
   GitBranch,
   FileSpreadsheet,
@@ -23,11 +23,38 @@ export type StudioTab =
   | 'traceability'
   | 'reports'
   | 'history'
-  | 'settings';
+  | 'settings'
+  | 'not_found';
+
+export const TAB_TO_PATH: Record<Exclude<StudioTab, 'not_found'>, string> = {
+  home: '/dashboard',
+  upload: '/upload',
+  generate: '/generate',
+  requirements: '/rag-qa',
+  testcases: '/test-cases',
+  traceability: '/traceability',
+  reports: '/reports',
+  history: '/history',
+  settings: '/settings',
+};
+
+export function pathToStudioTab(pathname: string): StudioTab {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/' || clean === '/dashboard') return 'home';
+  if (clean === '/upload') return 'upload';
+  if (clean === '/generate') return 'generate';
+  if (clean === '/rag-qa' || clean === '/requirements') return 'requirements';
+  if (clean === '/test-cases' || clean === '/testcases') return 'testcases';
+  if (clean === '/traceability') return 'traceability';
+  if (clean === '/reports') return 'reports';
+  if (clean === '/history') return 'history';
+  if (clean === '/settings') return 'settings';
+  return 'not_found';
+}
 
 interface StudioSidebarProps {
   activeTab: StudioTab;
-  onSelectTab: (tab: StudioTab) => void;
+  onSelectTab: (tab: Exclude<StudioTab, 'not_found'>) => void;
   requirementsCount?: number;
   testCasesCount?: number;
   historyCount?: number;
@@ -36,16 +63,16 @@ interface StudioSidebarProps {
   onOpenCodeTools?: () => void;
 }
 
-const SIDEBAR_ITEMS: { id: StudioTab; label: string; icon: React.ReactNode }[] = [
+const SIDEBAR_ITEMS: { id: Exclude<StudioTab, 'not_found'>; label: string; icon: React.ReactNode }[] = [
   { id: 'home', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
-  { id: 'upload', label: 'Upload & Paste SRS', icon: <UploadCloud className="w-4 h-4" /> },
-  { id: 'generate', label: 'Generate & Quantity', icon: <Sparkles className="w-4 h-4" /> },
-  { id: 'requirements', label: 'Requirements & RAG', icon: <FileText className="w-4 h-4" /> },
-  { id: 'testcases', label: 'Test Cases', icon: <ClipboardCheck className="w-4 h-4" /> },
-  { id: 'traceability', label: 'Traceability & Quality', icon: <GitBranch className="w-4 h-4" /> },
-  { id: 'reports', label: 'Download & Export', icon: <FileSpreadsheet className="w-4 h-4" /> },
+  { id: 'upload', label: 'Upload Requirements', icon: <UploadCloud className="w-4 h-4" /> },
+  { id: 'generate', label: 'Generate Test Cases', icon: <Sparkles className="w-4 h-4" /> },
+  { id: 'requirements', label: 'RAG Question Answering', icon: <MessageSquareText className="w-4 h-4" /> },
+  { id: 'testcases', label: 'Test Case Management', icon: <ClipboardCheck className="w-4 h-4" /> },
+  { id: 'traceability', label: 'Traceability', icon: <GitBranch className="w-4 h-4" /> },
+  { id: 'reports', label: 'Reports & Export', icon: <FileSpreadsheet className="w-4 h-4" /> },
   { id: 'history', label: 'Project History', icon: <History className="w-4 h-4" /> },
-  { id: 'settings', label: 'Settings & Help', icon: <Settings className="w-4 h-4" /> },
+  { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
 ];
 
 export const StudioSidebar: React.FC<StudioSidebarProps> = ({
@@ -58,7 +85,8 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
   onCloseMobile,
   onOpenCodeTools,
 }) => {
-  const handleNavClick = (tab: StudioTab) => {
+  const handleNavClick = (e: React.MouseEvent, tab: Exclude<StudioTab, 'not_found'>) => {
+    e.preventDefault();
     onSelectTab(tab);
     onCloseMobile();
   };
@@ -66,10 +94,13 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
   const sidebarContent = (
     <div className="flex flex-col justify-between h-full bg-[#0f172a] text-slate-100 select-none">
       <div className="p-5 space-y-6 overflow-y-auto">
-        {/* Enterprise Brand Mark */}
         <div className="flex items-center justify-between gap-2 pb-4 border-b border-slate-800/90">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 via-violet-600 to-purple-600 flex items-center justify-center shadow-lg shadow-violet-900/40 shrink-0">
+          <a
+            href="/dashboard"
+            onClick={(e) => handleNavClick(e, 'home')}
+            className="flex items-center gap-3 min-w-0"
+          >
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 via-indigo-600 to-violet-600 flex items-center justify-center shadow-lg shadow-violet-900/40 shrink-0">
               <ShieldCheck className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
@@ -77,10 +108,10 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
                 TestPilot AI
               </div>
               <div className="text-[11px] font-medium text-indigo-300/90 truncate">
-                RAG QA Platform
+                RAG QA Studio
               </div>
             </div>
-          </div>
+          </a>
 
           <button
             type="button"
@@ -92,10 +123,9 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
           </button>
         </div>
 
-        {/* Navigation Links */}
         <nav className="space-y-1" aria-label="Studio Navigation">
           <div className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-widest text-slate-400">
-            Platform Navigation
+            Navigation
           </div>
           {SIDEBAR_ITEMS.map((item) => {
             const isActive = activeTab === item.id;
@@ -109,13 +139,13 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
                     : 0;
 
             return (
-              <button
+              <a
                 key={item.id}
-                type="button"
-                onClick={() => handleNavClick(item.id)}
+                href={TAB_TO_PATH[item.id]}
+                onClick={(e) => handleNavClick(e, item.id)}
                 className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-150 ${
                   isActive
-                    ? 'bg-gradient-to-r from-[#4338ca] to-[#7c3aed] text-white font-semibold shadow-md shadow-violet-950/50'
+                    ? 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white font-semibold shadow-md shadow-indigo-950/50'
                     : 'text-slate-300 hover:text-white hover:bg-slate-800/75'
                 }`}
               >
@@ -132,13 +162,12 @@ export const StudioSidebar: React.FC<StudioSidebarProps> = ({
                     {badge}
                   </span>
                 )}
-              </button>
+              </a>
             );
           })}
         </nav>
       </div>
 
-      {/* Bottom Sandbox Link & Status */}
       <div className="p-4 border-t border-slate-800/90 space-y-3 bg-[#0b1120]">
         {onOpenCodeTools && (
           <button

@@ -29,7 +29,7 @@ from backend.app.schemas import (
     PatchResponse, GenerateTestsRequest, AdjustTestsRequest, GeneratePatchRequest,
     SettingsUpdate, EvaluationMetricItem,
     RagTextGenerateRequest, RagTestCaseUpdateRequest, RagBulkDeleteRequest,
-    RagRegenerateSelectedRequest, RagRegenerateRequest,
+    RagRegenerateSelectedRequest, RagRegenerateRequest, RagQuestionRequest,
 )
 from backend.app.doc_parser import extract_text_from_upload, DocumentParseError
 from backend.app.rag_pipeline import rag_pipeline
@@ -60,11 +60,20 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=r"https?://.*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 def get_utc_now_str() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -1267,6 +1276,13 @@ def search_rag_run(doc_id: str, query: str = Query(..., min_length=1), top_k: in
         "vector_store": bundle.get("vector_store", "FAISS IndexFlatIP"),
         "matches": matches,
     }
+
+
+@app.post("/api/rag/qa/{doc_id}")
+def ask_rag_question(doc_id: str, body: RagQuestionRequest):
+    """Context-grounded RAG Question Answering over an indexed SRS document."""
+    bundle = _load_rag_bundle(doc_id)
+    return rag_pipeline.answer_rag_question(doc_id, bundle, body.question, top_k=body.top_k)
 
 
 @app.post("/api/rag/adjust/{doc_id}")

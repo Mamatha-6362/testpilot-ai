@@ -179,6 +179,10 @@ class RagRegenerateRequest(BaseModel):
     selected_req_ids: Optional[List[str]] = None
     selected_types: Optional[List[str]] = None
 
+class RagQuestionRequest(BaseModel):
+    question: str = Field(..., min_length=2, max_length=1000)
+    top_k: int = Field(default=5, ge=1, le=15)
+
 class GeneratePatchRequest(BaseModel):
     failed_test_name: Optional[str] = None
     additional_guidance: Optional[str] = ""

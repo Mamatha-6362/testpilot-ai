@@ -48,5 +48,5 @@ ENV HOST=0.0.0.0
 
 EXPOSE 8000
 
-# Start FastAPI server (dynamically binds to Render's $PORT or defaults to 8000)
-CMD ["sh", "-c", "uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# Start FastAPI server (dynamically binds to Render's $PORT or defaults to 8000 with proxy-safe keepalive)
+CMD ["sh", "-c", "uvicorn backend.app.main:app --host 0.0.0.0 --port ${PORT:-8000} --timeout-keep-alive 65"]

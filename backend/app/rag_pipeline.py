@@ -1917,5 +1917,131 @@ Return ONLY a valid JSON array where each object has these exact keys:
         doc.save(out)
         return out.getvalue()
 
+    def answer_rag_question(
+        self,
+        doc_id: str,
+        bundle: Dict[str, Any],
+        question: str,
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Answers a natural-language question strictly grounded in FAISS-retrieved SRS requirements & mapped test cases."""
+        if doc_id not in embeddings_store.indices:
+            reqs = [
+                CleanedRequirement(
+                    req_id=r["req_id"],
+                    source_file=r.get("source_file", bundle.get("filename", "")),
+                    location=r.get("location", "General"),
+                    raw_text=r.get("clean_text", ""),
+                    clean_text=r.get("clean_text", ""),
+                    content_hash="",
+                    category=r.get("category", "Functional"),
+                    has_constraints=bool(r.get("has_constraints", False)),
+                    has_negative_rule=bool(r.get("has_negative_rule", False)),
+                    has_security_context=bool(r.get("has_security_context", False)),
+                    is_ambiguous=bool(r.get("is_ambiguous", False)),
+                    ambiguity_reason=r.get("ambiguity_reason", ""),
+                    importance_score=float(r.get("importance_score", 0.5)),
+                )
+                for r in bundle.get("requirements", [])
+            ]
+            embeddings_store.build_index(doc_id, reqs)
+
+        matches = embeddings_store.retrieve(doc_id, question, top_k=top_k)
+        # Also include mapped test cases covering matched requirements
+        matched_ids = {m["req_id"] for m in matches}
+        related_tcs = [
+            {
+                "test_case_id": tc.get("test_case_id"),
+                "title": tc.get("title") or tc.get("test_scenario"),
+                "test_type": tc.get("test_type"),
+                "priority": tc.get("priority"),
+                "requirement_id": tc.get("requirement_id"),
+            }
+            for tc in bundle.get("test_cases", [])
+            if any(tc.get("requirement_id", "").startswith(rid) for rid in matched_ids)
+        ][:8]
+
+        if not matches or matches[0].get("score", 0) < 0.08:
+            return {
+                "doc_id": doc_id,
+                "question": question,
+                "grounded": False,
+                "answer": "Insufficient information found in the uploaded SRS document to answer that question reliably without guessing.",
+                "citations": matches,
+                "related_test_cases": related_tcs,
+                "encoder_backend": embeddings_store.encoder_backend,
+            }
+
+        context_lines = "\n".join(
+            f"- {m['req_id']} ({m['location']}, similarity={m['score']:.2f}): {m['clean_text']}"
+            for m in matches
+        )
+
+        # Optional cloud LLM synthesis strictly constrained to retrieved context
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        openai_key = os.getenv("OPENAI_API_KEY", "").strip()
+        llm_answer = None
+        qa_prompt = (
+            f"Answer the user question strictly using ONLY the retrieved SRS requirements below. "
+            f"Cite exact Requirement IDs (e.g. REQ-001). Do not invent features.\n\n"
+            f"QUESTION: {question}\n\nRETRIEVED REQUIREMENTS:\n{context_lines}"
+        )
+
+        if gemini_key:
+            try:
+                import urllib.request
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={gemini_key}"
+                req_http = urllib.request.Request(
+                    url,
+                    data=json.dumps({"contents": [{"parts": [{"text": qa_prompt}]}]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(req_http, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    llm_answer = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+            except Exception as exc:
+                logger.warning("Gemini QA fallback: %s", exc)
+        elif openai_key:
+            try:
+                import urllib.request
+                req_http = urllib.request.Request(
+                    "https://api.openai.com/v1/chat/completions",
+                    data=json.dumps({
+                        "model": "gpt-4o-mini",
+                        "temperature": 0.1,
+                        "messages": [{"role": "user", "content": qa_prompt}],
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {openai_key}"},
+                )
+                with urllib.request.urlopen(req_http, timeout=20) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    llm_answer = data["choices"][0]["message"]["content"].strip()
+            except Exception as exc:
+                logger.warning("OpenAI QA fallback: %s", exc)
+
+        if not llm_answer:
+            top_bullets = "\n".join(
+                f"• [{m['req_id']} — {m['location']}] {m['clean_text']}" for m in matches[:3]
+            )
+            clarif_notes = [m["ambiguity_reason"] for m in matches[:3] if m.get("is_ambiguous") and m.get("ambiguity_reason")]
+            clarif_str = ("\n\nNote (Clarification Flagged): " + " ".join(clarif_notes)) if clarif_notes else ""
+            tc_refs = ", ".join(tc["test_case_id"] for tc in related_tcs[:5])
+            llm_answer = (
+                f"Based on retrieved requirements from '{bundle.get('filename', 'SRS')}':\n"
+                f"{top_bullets}"
+                + (f"\n\nCovered by Test Cases: {tc_refs}" if tc_refs else "")
+                + clarif_str
+            )
+
+        return {
+            "doc_id": doc_id,
+            "question": question,
+            "grounded": True,
+            "answer": llm_answer,
+            "citations": matches,
+            "related_test_cases": related_tcs,
+            "encoder_backend": embeddings_store.encoder_backend,
+        }
+
 
 rag_pipeline = RAGTestCasePipeline()
